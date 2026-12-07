@@ -103,6 +103,29 @@ class GPSData(db.Model):
 
 
 
+class Photo(db.Model):
+    """A picture sent by a client (e.g. a car camera), matched to the track by time only."""
+    __tablename__ = "photo"
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    user_id = db.Column(UUID(as_uuid=True), db.ForeignKey("user.id"), nullable=True)
+    trace_id = db.Column(UUID(as_uuid=True), db.ForeignKey("additional_trace.id"), nullable=True)
+
+    timestamp = db.Column(db.DateTime, nullable=False)  # when it was taken, naive UTC
+    filename = db.Column(db.String(255), nullable=False)  # relative to Config.PHOTO_FOLDER
+    content_type = db.Column(db.String(32), nullable=False)
+    size_bytes = db.Column(db.Integer, nullable=False)
+    width = db.Column(db.Integer)
+    height = db.Column(db.Integer)
+    source = db.Column(db.String(64))  # free text from the client, e.g. "car front"
+
+    __table_args__ = (
+        db.CheckConstraint("user_id IS NOT NULL OR trace_id IS NOT NULL"),
+        db.Index("ix_photo_user_id_timestamp", "user_id", "timestamp"),
+        db.Index("ix_photo_trace_id_timestamp", "trace_id", "timestamp"),
+    )
+
+
 class DailyStatistic(db.Model):
     """Stores daily statistics for a user."""
     __tablename__ = "daily_statistic"

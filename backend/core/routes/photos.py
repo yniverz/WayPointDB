@@ -1,0 +1,205 @@
+"""Photos sent by clients such as a car camera.
+
+Kept apart from the GPS endpoints: nothing here changes how points are sent or
+stored. A photo only carries the time it was taken and is matched to the track
+by that time, so any client can send pictures without knowing about points.
+
+API:  POST /api/v1/photos/upload?api_key=<key>&timestamp=<unix seconds>[&source=<text>]
+      body: the image (JPEG, PNG or WebP), raw or as multipart field "image"
+Web:  /photos (gallery per day), /photos/<id> (the file), /photos/near?ts=<iso> (for the map)
+"""
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+
+from flask import abort, g, jsonify, redirect, render_template, request, send_file, url_for
+from flask.views import MethodView
+from flask_restx import Namespace, Resource
+from PIL import Image, UnidentifiedImageError
+
+from ..config import Config
+from ..models import Photo, db
+from ..utils import api_key_required, login_required
+from .web import web_bp
+
+FORMATS = {"JPEG": ("image/jpeg", "jpg"), "PNG": ("image/png", "png"), "WEBP": ("image/webp", "webp")}
+NEAR_WINDOW = timedelta(seconds=60)
+
+api_photos_ns = Namespace("photos", description="Photos, matched to the track by time")
+
+
+def _owner():
+    """(column, id) of the series the request belongs to: the user's own data or a trace."""
+    if "trace_id" in g.trace_query:
+        return "trace_id", g.trace_query["trace_id"]
+    return "user_id", g.trace_query["user_id"]
+
+
+def _photo_query():
+    column, owner_id = _owner()
+    return Photo.query.filter(getattr(Photo, column) == owner_id)
+
+
+def _path(photo: Photo) -> str:
+    return os.path.join(Config.PHOTO_FOLDER, photo.filename)
+
+
+def delete_photos(query) -> int:
+    """Delete photos and their files; returns how many were deleted."""
+    n = 0
+    for photo in query.all():
+        try:
+            os.remove(_path(photo))
+        except FileNotFoundError:
+            pass
+        db.session.delete(photo)
+        n += 1
+    return n
+
+
+def _parse_timestamp(raw):
+    if raw in (None, ""):
+        return datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        return datetime.fromtimestamp(float(raw), tz=timezone.utc).replace(tzinfo=None)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+@api_photos_ns.route("/upload")
+class PhotoUpload(Resource):
+    @api_photos_ns.doc(params={
+        "api_key": "API key",
+        "timestamp": "When the photo was taken, seconds since epoch (default: now)",
+        "source": "Optional label, e.g. 'car front'",
+    })
+    @api_photos_ns.response(201, "Stored")
+    @api_photos_ns.response(400, "Not an image or bad timestamp")
+    @api_photos_ns.response(413, "Too large")
+    @api_key_required
+    def post(self):
+        """Store one photo (the image as request body, or multipart field 'image')."""
+        if request.content_length and request.content_length > Config.PHOTO_MAX_BYTES + 64 * 1024:
+            return {"error": "Photo too large"}, 413
+        upload = request.files.get("image")
+        data = upload.read(Config.PHOTO_MAX_BYTES + 1) if upload else request.get_data(cache=False)
+        if not data:
+            return {"error": "No image in the request"}, 400
+        if len(data) > Config.PHOTO_MAX_BYTES:
+            return {"error": "Photo too large"}, 413
+
+        ts = _parse_timestamp(request.args.get("timestamp") or request.form.get("timestamp"))
+        if ts is None:
+            return {"error": "Invalid timestamp"}, 400
+
+        try:
+            with Image.open(BytesIO(data)) as img:
+                fmt, (width, height) = img.format, img.size
+                img.verify()
+        except (UnidentifiedImageError, OSError, SyntaxError):
+            return {"error": "Not a JPEG, PNG or WebP image"}, 400
+        if fmt not in FORMATS:
+            return {"error": "Not a JPEG, PNG or WebP image"}, 400
+        content_type, ext = FORMATS[fmt]
+
+        column, owner_id = _owner()
+        rel = os.path.join(str(owner_id), ts.strftime("%Y-%m-%d"), f"{ts.strftime('%H%M%S')}_{uuid.uuid4().hex[:8]}.{ext}")
+        path = os.path.join(Config.PHOTO_FOLDER, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+        source = (request.args.get("source") or request.form.get("source") or "").strip()[:64] or None
+        photo = Photo(timestamp=ts, filename=rel, content_type=content_type, size_bytes=len(data),
+                      width=width, height=height, source=source, **{column: owner_id})
+        db.session.add(photo)
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            os.remove(path)
+            raise
+        return {"message": "Photo stored", "id": photo.id}, 201
+
+
+class PhotosView(MethodView):
+    """Photos of one day, newest first."""
+    decorators = [login_required]
+
+    def get(self):
+        day = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
+        try:
+            start = datetime.strptime(day, "%Y-%m-%d")
+        except ValueError:
+            abort(400)
+        # the page sends the browser's UTC offset, so a day means the viewer's local day
+        offset = timedelta(minutes=request.args.get("tz", 0, type=int))
+        lo, hi = start + offset, start + offset + timedelta(days=1)
+        photos = _photo_query().filter(Photo.timestamp >= lo, Photo.timestamp < hi).order_by(Photo.timestamp.desc()).all()
+        days = (
+            db.session.query(db.func.date(Photo.timestamp))
+            .filter(getattr(Photo, _owner()[0]) == _owner()[1])
+            .distinct().order_by(db.func.date(Photo.timestamp).desc()).limit(60).all()
+        )
+        return render_template(
+            "photos.jinja", photos=photos, day=day,
+            total_bytes=sum(p.size_bytes for p in photos),
+            recent_days=[d[0].isoformat() for d in days if d[0]],
+        )
+
+    def post(self):
+        action = request.form.get("action")
+        day, tz = request.form.get("date", ""), request.form.get("tz", "0")
+        if action == "delete":
+            delete_photos(_photo_query().filter(Photo.id == request.form.get("id", type=int)))
+        elif action == "delete_day":
+            try:
+                start = datetime.strptime(day, "%Y-%m-%d") + timedelta(minutes=int(tz))
+            except ValueError:
+                abort(400)
+            delete_photos(_photo_query().filter(Photo.timestamp >= start, Photo.timestamp < start + timedelta(days=1)))
+        db.session.commit()
+        return redirect(url_for("web.photos", date=day, tz=tz))
+
+
+class PhotoFileView(MethodView):
+    decorators = [login_required]
+
+    def get(self, photo_id):
+        photo = _photo_query().filter(Photo.id == photo_id).first()
+        if not photo or not os.path.exists(_path(photo)):
+            abort(404)
+        resp = send_file(_path(photo), mimetype=photo.content_type, max_age=86400)
+        resp.headers["Cache-Control"] = "private, max-age=86400"
+        return resp
+
+
+class PhotoNearView(MethodView):
+    """The photo closest to a time (ISO 8601), within a minute; for the map popup."""
+    decorators = [login_required]
+
+    def get(self):
+        # an unencoded "+00:00" arrives as " 00:00"
+        raw = request.args.get("ts", "").strip().replace(" ", "+")
+        try:
+            ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return jsonify({"error": "bad ts"}), 400
+        if ts.tzinfo:
+            ts = ts.astimezone(timezone.utc).replace(tzinfo=None)
+        q = _photo_query().filter(Photo.timestamp >= ts - NEAR_WINDOW, Photo.timestamp <= ts + NEAR_WINDOW)
+        best = min(q.all(), key=lambda p: abs((p.timestamp - ts).total_seconds()), default=None)
+        if not best:
+            return jsonify({"photo": None})
+        return jsonify({"photo": {
+            "id": best.id,
+            "url": url_for("web.photo_file", photo_id=best.id),
+            "timestamp": best.timestamp.replace(tzinfo=timezone.utc).isoformat(),
+            "offset_s": round((best.timestamp - ts).total_seconds(), 1),
+        }})
+
+
+web_bp.add_url_rule("/photos", view_func=PhotosView.as_view("photos"), methods=["GET", "POST"])
+web_bp.add_url_rule("/photos/<int:photo_id>", view_func=PhotoFileView.as_view("photo_file"))
+web_bp.add_url_rule("/photos/near", view_func=PhotoNearView.as_view("photo_near"))

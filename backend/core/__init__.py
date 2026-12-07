@@ -7,6 +7,7 @@ from .config import Config
 from .extensions import init_extensions, api_v1
 from .routes.web import web_bp
 from .routes.api import api_gps_ns, api_account_ns
+from .routes.photos import api_photos_ns  # also adds the /photos pages to web_bp
 from .utils import check_db, create_default_user
 from .background import job_manager
 
@@ -56,6 +57,7 @@ def create_web_app(config_class = Config):
     app.register_blueprint(web_bp, url_prefix="")
     api_v1.add_namespace(api_gps_ns)
     api_v1.add_namespace(api_account_ns)
+    api_v1.add_namespace(api_photos_ns)
 
 
     # Create DB tables and default user if needed

@@ -351,7 +351,34 @@
         wrapper.querySelector('[data-action="delete"]').addEventListener("click", () => {
             if (confirm("Delete this point?")) deletePoints([point.id]);
         });
+        addNearbyPhoto(wrapper, point);
         return wrapper;
+    }
+
+    // A photo taken within a minute of the point (photos are matched by time only).
+    function addNearbyPhoto(wrapper, point) {
+        fetch(`/photos/near?ts=${encodeURIComponent(new Date(point.timestamp).toISOString())}`)
+            .then(r => r.ok ? r.json() : null)
+            .then(res => {
+                if (!res || !res.photo) return;
+                const p = res.photo;
+                const link = document.createElement("a");
+                link.className = "point-photo";
+                link.href = p.url;
+                link.target = "_blank";
+                link.rel = "noopener";
+                const img = document.createElement("img");
+                img.src = p.url;
+                img.alt = "Photo";
+                img.loading = "lazy";
+                const note = document.createElement("small");
+                note.className = "muted";
+                const off = Math.abs(p.offset_s) < 1 ? "" : ` (${p.offset_s > 0 ? "+" : ""}${Math.round(p.offset_s)} s)`;
+                note.textContent = `Photo ${WP.formatDateTime(p.timestamp)}${off}`;
+                link.append(img, note);
+                wrapper.insertBefore(link, wrapper.querySelector(".button-group"));
+            })
+            .catch(() => {});
     }
 
     function drawMarkers() {

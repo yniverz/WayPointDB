@@ -25,7 +25,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from ..background.jobs import JOB_TYPES, ImportJob, JobStatus
 from ..background import apply_schedule_start, job_manager
-from ..models import DailyStatistic, Import, ScheduledJob, User, GPSData, db, AdditionalTrace
+from ..models import DailyStatistic, Import, Photo, ScheduledJob, User, GPSData, db, AdditionalTrace
 from ..utils import login_required
 from ..config import Config
 from werkzeug.utils import secure_filename
@@ -87,11 +87,16 @@ def is_safe_redirect_target(target: str) -> bool:
 
 
 def delete_series_data(column: str, series_id) -> None:
-    """Delete the points, statistics and imports (with their files) of a user's main trace or of a trace."""
+    """Delete the points, photos, statistics and imports (with their files) of a user's main trace or of a trace."""
     for imp in Import.query.filter(getattr(Import, column) == series_id).all():
         path = os.path.join(Config.UPLOAD_FOLDER, imp.filename)
         if imp.filename and os.path.exists(path):
             os.remove(path)
+    for photo in Photo.query.filter(getattr(Photo, column) == series_id).all():
+        path = os.path.join(Config.PHOTO_FOLDER, photo.filename)
+        if os.path.exists(path):
+            os.remove(path)
+    Photo.query.filter(getattr(Photo, column) == series_id).delete(synchronize_session=False)
     GPSData.query.filter(getattr(GPSData, column) == series_id).delete(synchronize_session=False)
     DailyStatistic.query.filter(getattr(DailyStatistic, column) == series_id).delete(synchronize_session=False)
     Import.query.filter(getattr(Import, column) == series_id).delete(synchronize_session=False)

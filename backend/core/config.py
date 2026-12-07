@@ -9,6 +9,8 @@ class Config:
     DB_USER = os.environ.get("POSTGRES_USER")
     DB_PASS = os.environ.get("POSTGRES_PASSWORD", "password")
     UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", "/app/imports")
+    PHOTO_FOLDER = os.environ.get("PHOTO_FOLDER", "/app/photos")
+    PHOTO_MAX_BYTES = int(os.getenv("PHOTO_MAX_BYTES", 10 * 1024 * 1024))
     BACKGROUND_MAX_THREADS = int(os.getenv("BACKGROUND_MAX_THREADS", 1))
     MIN_COUNTRY_VISIT_DURATION_FOR_STATS = int(os.getenv("MIN_COUNTRY_VISIT_DURATION_FOR_STATS", 60 * 5))
     MIN_CITY_VISIT_DURATION_FOR_STATS = int(os.getenv("MIN_CITY_VISIT_DURATION_FOR_STATS", 60 * 60))

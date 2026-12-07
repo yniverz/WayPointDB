@@ -1,0 +1,100 @@
+{% extends "base.jinja" %}
+{% from "_macros.jinja" import icon %}
+
+{% block page_title %}Photos{% endblock %}
+{% block subtitle %}Pictures sent by clients such as a car camera, matched to the track by time.{% endblock %}
+
+{% block head %}
+<style>
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+    .photo-card { margin: 0; }
+    .photo-card img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; background: var(--surface-2, #222); }
+    .photo-card figcaption { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 4px; font-size: .85rem; }
+    .photo-card form { margin: 0; }
+    .day-list { display: flex; flex-wrap: wrap; gap: 6px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<section class="panel">
+    <div class="panel-header toolbar">
+        <div class="toolbar">
+            <button type="button" class="button icon" id="prev-day" aria-label="Previous day">{{ icon("left") }}</button>
+            <input type="date" id="date-input" value="{{ day }}" aria-label="Day">
+            <button type="button" class="button icon" id="next-day" aria-label="Next day">{{ icon("right") }}</button>
+            <button type="button" class="button sm" id="today">Today</button>
+        </div>
+        <div class="toolbar">
+            <span class="small muted">{{ photos|length }} photos · {% if total_bytes < 1048576 %}{{ (total_bytes / 1024)|round|int }} KB{% else %}{{ (total_bytes / 1048576)|round(1) }} MB{% endif %}</span>
+            {% if photos %}
+            <form method="POST" data-confirm="Delete all {{ photos|length }} photos of this day? This cannot be undone.">
+                <input type="hidden" name="action" value="delete_day">
+                <input type="hidden" name="date" value="{{ day }}">
+                <input type="hidden" name="tz" class="tz-field" value="0">
+                <button type="submit" class="button sm danger">{{ icon("trash") }}Delete day</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if photos %}
+    <div class="photo-grid">
+        {% for p in photos %}
+        <figure class="photo-card">
+            <a href="{{ url_for('web.photo_file', photo_id=p.id) }}" target="_blank" rel="noopener">
+                <img src="{{ url_for('web.photo_file', photo_id=p.id) }}" alt="Photo" loading="lazy">
+            </a>
+            <figcaption>
+                <span><span class="local-time" data-ts="{{ p.timestamp.isoformat() }}Z"></span>{% if p.source %} <span class="muted">· {{ p.source }}</span>{% endif %}</span>
+                <form method="POST" data-confirm="Delete this photo?">
+                    <input type="hidden" name="action" value="delete">
+                    <input type="hidden" name="id" value="{{ p.id }}">
+                    <input type="hidden" name="date" value="{{ day }}">
+                    <input type="hidden" name="tz" class="tz-field" value="0">
+                    <button type="submit" class="button sm icon danger" aria-label="Delete photo">{{ icon("trash") }}</button>
+                </form>
+            </figcaption>
+        </figure>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">No photos on this day.</p>
+    {% endif %}
+
+    {% if recent_days %}
+    <h3 class="small muted" style="margin-top: 1.5rem">Days with photos (UTC)</h3>
+    <div class="day-list">
+        {% for d in recent_days %}<button type="button" class="button sm day-link" data-day="{{ d }}">{{ d }}</button>{% endfor %}
+    </div>
+    {% endif %}
+</section>
+
+<script>
+(() => {
+    // days are the viewer's local days: the server gets the UTC offset in minutes
+    const tz = new Date().getTimezoneOffset();
+    document.querySelectorAll(".tz-field").forEach(f => { f.value = tz; });
+    document.querySelectorAll(".local-time").forEach(el => {
+        el.textContent = new Date(el.dataset.ts).toLocaleTimeString();
+    });
+    const go = day => { location.href = `{{ url_for('web.photos') }}?date=${day}&tz=${tz}`; };
+    const input = document.getElementById("date-input");
+    const shift = n => {
+        const d = new Date(input.value + "T12:00:00");
+        d.setDate(d.getDate() + n);
+        go(d.toISOString().slice(0, 10));
+    };
+    input.addEventListener("change", () => go(input.value));
+    document.getElementById("prev-day").addEventListener("click", () => shift(-1));
+    document.getElementById("next-day").addEventListener("click", () => shift(1));
+    document.getElementById("today").addEventListener("click", () => {
+        const d = new Date();
+        go(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+    });
+    document.querySelectorAll(".day-link").forEach(b => b.addEventListener("click", () => go(b.dataset.day)));
+    // first visit without tz: reload once with the local offset
+    if (!new URLSearchParams(location.search).has("tz")) go(input.value);
+})();
+</script>
+{% endblock %}
