@@ -1,7 +1,7 @@
 from io import BytesIO
 from PIL import Image, ImageDraw, ImageFilter
 from collections import OrderedDict, defaultdict, namedtuple
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import gzip
 import math
 import os
@@ -26,7 +26,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from ..background.jobs import JOB_TYPES, ImportJob, JobStatus
 from ..background import apply_schedule_start, job_manager
 from ..models import DailyStatistic, Import, Photo, ScheduledJob, User, GPSData, db, AdditionalTrace
-from ..utils import login_required
+from ..utils import local_day_range, login_required, to_local, viewer_zone
 from ..config import Config
 from werkzeug.utils import secure_filename
 
@@ -549,21 +549,14 @@ class PointsView(MethodView):
         except ValueError:
             per_page = 20
 
-        now = datetime.now()
-
-        if not the_date_str:
-            # Default to today
-            start_date = datetime(now.year, now.month, now.day, 0, 0, 0)
-        else:
-            # Parse user-provided date
-            try:
-                parsed = datetime.strptime(the_date_str, "%Y-%m-%d")
-                start_date = datetime(parsed.year, parsed.month, parsed.day, 0, 0, 0)
-            except ValueError:
-                # Fallback to today if error
-                start_date = datetime(now.year, now.month, now.day, 0, 0, 0)
-
-        end_date = start_date + timedelta(days=1)  # Use days=1 for clarity
+        # the selected day is the viewer's local day (tz from the browser)
+        zone = viewer_zone(request.args.get("tz"))
+        today = datetime.now(zone).date()
+        try:
+            day = datetime.strptime(the_date_str, "%Y-%m-%d").date() if the_date_str else today
+        except ValueError:
+            day = today
+        start_date, end_date = local_day_range(day, day, zone)
 
         # An import spans many days, so it is shown as a whole instead of per day.
         points_query = GPSData.query.filter_by(**g.trace_query)
@@ -604,6 +597,7 @@ class PointsView(MethodView):
         return render_template(
             "points.jinja",
             points=points,
+            local_times={p.id: to_local(p.timestamp, zone) for p in points},
             imports=imports,
             current_page=page,
             per_page=per_page,
@@ -641,6 +635,7 @@ class PointsView(MethodView):
         return redirect(url_for(
             "web.points",
             date=the_date_str,
+            tz=request.args.get("tz", ""),
             importid=import_id,
             page=page,
             per_page=per_page
@@ -978,15 +973,20 @@ class MapView(MethodView):
         max_points_count = 3000
         filters = ""
 
+        # Dates are the viewer's local days (tz from the browser; UTC without one).
+        # The bounds are datetimes made here, so formatting them into SQL is safe.
+        zone = viewer_zone(data.get("tz"))
+        lo = hi = None
+        if start_date:
+            lo, _ = local_day_range(date.fromisoformat(start_date), date.fromisoformat(start_date), zone)
         if end_date:
-            end_date = end_date + " 23:59:59"
-        
-        if start_date and end_date:
-            filters = f"AND timestamp BETWEEN '{start_date}' AND '{end_date}'"
-        elif start_date:
-            filters = f"AND timestamp >= '{start_date}'"
-        elif end_date:
-            filters = f"AND timestamp <= '{end_date}'"
+            _, hi = local_day_range(date.fromisoformat(end_date), date.fromisoformat(end_date), zone)
+        if lo and hi:
+            filters = f"AND timestamp >= '{lo.isoformat(sep=' ')}' AND timestamp < '{hi.isoformat(sep=' ')}'"
+        elif lo:
+            filters = f"AND timestamp >= '{lo.isoformat(sep=' ')}'"
+        elif hi:
+            filters = f"AND timestamp < '{hi.isoformat(sep=' ')}'"
 
         # filters += " AND horizontal_accuracy < 20"
 

@@ -248,7 +248,9 @@
         }
         lastBounds = bounds;
 
-        const body = { start_date: startInput.value, end_date: endInput.value, fetch_interpolated: settings.interpolated };
+        // days are the viewer's local days
+        const body = { start_date: startInput.value, end_date: endInput.value, fetch_interpolated: settings.interpolated,
+                       tz: Intl.DateTimeFormat().resolvedOptions().timeZone };
         if (wholeRange) {
             fitAfterLoad = true;
         } else {
@@ -377,6 +379,8 @@
                 note.textContent = `Photo ${WP.formatDateTime(p.timestamp)}${off}`;
                 link.append(img, note);
                 wrapper.insertBefore(link, wrapper.querySelector(".button-group"));
+                // the popup grew: lay it out again and keep it in view
+                img.addEventListener("load", () => { if (openPopup && openPopup.isOpen()) openPopup.update(); });
             })
             .catch(() => {});
     }
@@ -412,7 +416,18 @@
             weight: 2,
             fillOpacity: 1,
             renderer,
-        }).bindPopup(() => pointPopup(point)).addTo(markerLayer);
+        }).on("click", () => openPointPopup(point)).addTo(markerLayer);
+    }
+
+    // The popup is its own layer, not the marker's: markers are redrawn whenever
+    // the map moves, which closed a popup bound to them. It closes on a click on
+    // the map or when another point is opened.
+    let openPopup = null;
+    function openPointPopup(point) {
+        openPopup = L.popup({ autoPanPadding: [24, 24] })
+            .setLatLng([point.lat, point.lng])
+            .setContent(pointPopup(point))
+            .openOn(map);
     }
 
     // ---------- Editing ----------

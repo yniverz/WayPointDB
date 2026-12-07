@@ -6,6 +6,8 @@ from flask import session, redirect, url_for, g
 from functools import wraps
 
 import psycopg2
+from datetime import date, datetime, time as dtime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .models import User, AdditionalTrace
 from .config import Config
 from .models import GPSData, Import, User, db
@@ -206,3 +208,34 @@ def check_db():
             db.session.delete(import_obj)
             db.session.commit()
             continue
+
+# ---------------------------------------------------------------------------
+# Days as the viewer sees them. Timestamps are stored as naive UTC; pages send
+# the browser's IANA time zone (e.g. "Europe/Berlin") as "tz", so a selected
+# day means the viewer's own day, also across daylight saving changes.
+# Without a valid tz, days are UTC days as before.
+# ---------------------------------------------------------------------------
+
+def viewer_zone(name):
+    """ZoneInfo for an IANA name from the browser, or UTC."""
+    if not name:
+        return timezone.utc
+    try:
+        return ZoneInfo(str(name)[:64])
+    except (ZoneInfoNotFoundError, ValueError):
+        return timezone.utc
+
+
+def local_day_start(day: date, zone) -> datetime:
+    """Naive UTC time of local midnight starting `day` in `zone`."""
+    return datetime.combine(day, dtime(0, 0), tzinfo=zone).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def local_day_range(first: date, last: date, zone):
+    """Naive UTC [start, end) covering the local days first..last inclusive."""
+    return local_day_start(first, zone), local_day_start(last + timedelta(days=1), zone)
+
+
+def to_local(ts: datetime, zone) -> datetime:
+    """A stored naive UTC timestamp in the viewer's zone."""
+    return ts.replace(tzinfo=timezone.utc).astimezone(zone)

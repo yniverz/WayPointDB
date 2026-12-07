@@ -20,7 +20,7 @@ from PIL import Image, UnidentifiedImageError
 
 from ..config import Config
 from ..models import Photo, db
-from ..utils import api_key_required, login_required
+from ..utils import api_key_required, local_day_range, login_required, viewer_zone
 from .web import web_bp
 
 FORMATS = {"JPEG": ("image/jpeg", "jpg"), "PNG": ("image/png", "png"), "WEBP": ("image/webp", "webp")}
@@ -128,19 +128,20 @@ class PhotosView(MethodView):
     decorators = [login_required]
 
     def get(self):
-        day = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
+        # the page sends the browser's time zone, so a day means the viewer's local day
+        zone = viewer_zone(request.args.get("tz"))
+        day = request.args.get("date") or datetime.now(zone).strftime("%Y-%m-%d")
         try:
-            start = datetime.strptime(day, "%Y-%m-%d")
+            lo, hi = local_day_range(datetime.strptime(day, "%Y-%m-%d").date(), datetime.strptime(day, "%Y-%m-%d").date(), zone)
         except ValueError:
             abort(400)
-        # the page sends the browser's UTC offset, so a day means the viewer's local day
-        offset = timedelta(minutes=request.args.get("tz", 0, type=int))
-        lo, hi = start + offset, start + offset + timedelta(days=1)
         photos = _photo_query().filter(Photo.timestamp >= lo, Photo.timestamp < hi).order_by(Photo.timestamp.desc()).all()
+        # local dates in Postgres: stored naive UTC -> timestamptz -> the viewer's zone
+        local_date = db.func.date(db.func.timezone(getattr(zone, "key", "UTC"), db.func.timezone("UTC", Photo.timestamp)))
         days = (
-            db.session.query(db.func.date(Photo.timestamp))
+            db.session.query(local_date)
             .filter(getattr(Photo, _owner()[0]) == _owner()[1])
-            .distinct().order_by(db.func.date(Photo.timestamp).desc()).limit(60).all()
+            .distinct().order_by(local_date.desc()).limit(60).all()
         )
         return render_template(
             "photos.jinja", photos=photos, day=day,
@@ -150,15 +151,16 @@ class PhotosView(MethodView):
 
     def post(self):
         action = request.form.get("action")
-        day, tz = request.form.get("date", ""), request.form.get("tz", "0")
+        day, tz = request.form.get("date", ""), request.form.get("tz", "")
         if action == "delete":
             delete_photos(_photo_query().filter(Photo.id == request.form.get("id", type=int)))
         elif action == "delete_day":
             try:
-                start = datetime.strptime(day, "%Y-%m-%d") + timedelta(minutes=int(tz))
+                d = datetime.strptime(day, "%Y-%m-%d").date()
             except ValueError:
                 abort(400)
-            delete_photos(_photo_query().filter(Photo.timestamp >= start, Photo.timestamp < start + timedelta(days=1)))
+            lo, hi = local_day_range(d, d, viewer_zone(tz))
+            delete_photos(_photo_query().filter(Photo.timestamp >= lo, Photo.timestamp < hi))
         db.session.commit()
         return redirect(url_for("web.photos", date=day, tz=tz))
 

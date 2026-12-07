@@ -49,7 +49,7 @@
     </div>
 
     <form method="POST" id="points-form" data-confirm="Delete the selected points? This cannot be undone."
-          action="{{ url_for('web.points', date=request.args.get('date', ''), importid=request.args.get('importid', ''), per_page=per_page, page=current_page) }}">
+          action="{{ url_for('web.points', date=request.args.get('date', ''), tz=request.args.get('tz', ''), importid=request.args.get('importid', ''), per_page=per_page, page=current_page) }}">
         <input type="hidden" name="action" value="batch_delete">
         <div class="table-wrap">
             <table class="data">
@@ -64,10 +64,11 @@
                 </thead>
                 <tbody>
                     {% for point in points %}
-                    {% set date = point.timestamp.strftime("%Y-%m-%d") %}
+                    {% set local = local_times[point.id] %}
+                    {% set date = local.strftime("%Y-%m-%d") %}
                     <tr>
                         <td class="check"><input type="checkbox" name="selected_points" value="{{ point.id }}" aria-label="Select point"></td>
-                        <td><a href="{{ url_for('web.map') }}?point_id={{ point.id }}&start_date={{ date }}&end_date={{ date }}" class="mono">{{ point.timestamp.strftime("%Y-%m-%d %H:%M:%S") }}</a></td>
+                        <td><a href="{{ url_for('web.map') }}?point_id={{ point.id }}&start_date={{ date }}&end_date={{ date }}" class="mono">{{ local.strftime("%Y-%m-%d %H:%M:%S") }}</a></td>
                         <td class="num">{{ "%.6f"|format(point.latitude) }}</td>
                         <td class="num">{{ "%.6f"|format(point.longitude) }}</td>
                         <td class="num">{% if point.speed is not none and point.speed >= 0 %}{{ "%.1f"|format(point.speed * 3.6) }} km/h{% else %}<span class="muted">–</span>{% endif %}</td>
@@ -108,6 +109,10 @@
     function localDateString(date) {
         return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
     }
+
+    // days and times are shown in the viewer's time zone; the server needs it to pick the day
+    const viewerTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (new URLSearchParams(location.search).get("tz") !== viewerTz) updateQueryParams({ tz: viewerTz });
 
     const dateInput = document.getElementById("date-input");
     dateInput.value = new URLSearchParams(location.search).get("date") || localDateString(new Date());

@@ -31,7 +31,7 @@
             <form method="POST" data-confirm="Delete all {{ photos|length }} photos of this day? This cannot be undone.">
                 <input type="hidden" name="action" value="delete_day">
                 <input type="hidden" name="date" value="{{ day }}">
-                <input type="hidden" name="tz" class="tz-field" value="0">
+                <input type="hidden" name="tz" class="tz-field" value="">
                 <button type="submit" class="button sm danger">{{ icon("trash") }}Delete day</button>
             </form>
             {% endif %}
@@ -51,7 +51,7 @@
                     <input type="hidden" name="action" value="delete">
                     <input type="hidden" name="id" value="{{ p.id }}">
                     <input type="hidden" name="date" value="{{ day }}">
-                    <input type="hidden" name="tz" class="tz-field" value="0">
+                    <input type="hidden" name="tz" class="tz-field" value="">
                     <button type="submit" class="button sm icon danger" aria-label="Delete photo">{{ icon("trash") }}</button>
                 </form>
             </figcaption>
@@ -63,7 +63,7 @@
     {% endif %}
 
     {% if recent_days %}
-    <h3 class="small muted" style="margin-top: 1.5rem">Days with photos (UTC)</h3>
+    <h3 class="small muted" style="margin-top: 1.5rem">Days with photos</h3>
     <div class="day-list">
         {% for d in recent_days %}<button type="button" class="button sm day-link" data-day="{{ d }}">{{ d }}</button>{% endfor %}
     </div>
@@ -72,13 +72,13 @@
 
 <script>
 (() => {
-    // days are the viewer's local days: the server gets the UTC offset in minutes
-    const tz = new Date().getTimezoneOffset();
+    // days are the viewer's local days: the server gets the browser's time zone
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     document.querySelectorAll(".tz-field").forEach(f => { f.value = tz; });
     document.querySelectorAll(".local-time").forEach(el => {
         el.textContent = new Date(el.dataset.ts).toLocaleTimeString();
     });
-    const go = day => { location.href = `{{ url_for('web.photos') }}?date=${day}&tz=${tz}`; };
+    const go = day => { location.href = `{{ url_for('web.photos') }}?date=${day}&tz=${encodeURIComponent(tz)}`; };
     const input = document.getElementById("date-input");
     const shift = n => {
         const d = new Date(input.value + "T12:00:00");
@@ -94,7 +94,7 @@
     });
     document.querySelectorAll(".day-link").forEach(b => b.addEventListener("click", () => go(b.dataset.day)));
     // first visit without tz: reload once with the local offset
-    if (!new URLSearchParams(location.search).has("tz")) go(input.value);
+    if (new URLSearchParams(location.search).get("tz") !== tz) go(input.value);
 })();
 </script>
 {% endblock %}
