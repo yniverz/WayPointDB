@@ -289,10 +289,11 @@ class PhotoTrackView(MethodView):
         total = db.session.query(db.func.count(GPSData.id)).filter(*where).scalar() or 0
         step = max(1, -(-total // TRACK_MAX_POINTS))
         row_num = db.func.row_number().over(order_by=GPSData.timestamp).label("n")
-        sub = db.session.query(GPSData.timestamp.label("t"), GPSData.latitude.label("lat"),
+        # not "t": that name is taken by SQLAlchemy rows (Row.t is the row as a tuple)
+        sub = db.session.query(GPSData.timestamp.label("ts"), GPSData.latitude.label("lat"),
                                GPSData.longitude.label("lng"), row_num).filter(*where).subquery()
-        rows = db.session.query(sub.c.t, sub.c.lat, sub.c.lng).filter((sub.c.n - 1) % step == 0).order_by(sub.c.t).all()
-        return jsonify({"points": [[_ms(r.t), round(r.lat, 6), round(r.lng, 6)] for r in rows], "thinned": step > 1})
+        rows = db.session.query(sub.c.ts, sub.c.lat, sub.c.lng).filter((sub.c.n - 1) % step == 0).order_by(sub.c.ts).all()
+        return jsonify({"points": [[_ms(r.ts), round(r.lat, 6), round(r.lng, 6)] for r in rows], "thinned": step > 1})
 
 
 web_bp.add_url_rule("/photos", view_func=PhotosView.as_view("photos"), methods=["GET", "POST"])

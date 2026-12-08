@@ -14,6 +14,7 @@
     const LOAD_AHEAD_PHOTOS = 60;         // load the next page when this close to the loaded edge
     const GAP_MS = 2 * 60e3;              // photos further apart than this leave a gap in the timeline
     const PLAY_SKIP_WAIT_MS = 1500;       // while playing, jump across a gap that would take longer than this
+    const PLAY_GAP_LINGER_MS = 400;       // ...after showing the last photo before it for this long
     const SPAN_DEFAULT = 5 * 60e3;        // visible part of the timeline
     const SPAN_MIN = 20e3, SPAN_MAX = 14 * 864e5;
     const FLING_DECAY_MS = 325;           // how quickly a flung timeline slows down
@@ -46,6 +47,7 @@
     let map = null, trackLine = null, dot = null;
     let track = [];                       // [ms, lat, lng], oldest first
     let fineRange = null, fineLoading = false, fineTimer = null;
+    let trackFailed = false;
     let followed = false;                  // the map has been centred on the track once
     let userPannedAt = 0;                 // the map stops following for a moment after being dragged
 
@@ -148,8 +150,12 @@
     function loadTrack(from, to) {
         return fetch(`${root.dataset.trackUrl}?from=${Math.floor(from)}&to=${Math.ceil(to)}`)
             .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
-            .then(res => { if (open) mergeTrack(res.points); })
-            .catch(err => console.error("Could not load the track:", err));
+            .then(res => { if (open) { trackFailed = false; mergeTrack(res.points); } })
+            .catch(err => {
+                console.error("Could not load the track:", err);
+                trackFailed = true;
+                dirty = true;
+            });
     }
 
     // the coarse track is thinned out over long ranges: fetch it in full around the playhead
@@ -259,6 +265,7 @@
         if (!map) return;
         const pos = positionAt(t);
         mapEl.classList.toggle("no-position", !pos);
+        mapEl.dataset.note = trackFailed && !track.length ? "The track could not be loaded" : "No position at this time";
         if (!pos) {
             dot.remove();
             return;
@@ -362,11 +369,17 @@
             const speed = parseFloat(speedSelect.value);
             let next = t + dt * speed;
             const i = indexAt(t);
-            const following = photos[i + 1];
+            const current = photos[i], following = photos[i + 1];
             if (!following) {
                 if (!more.fwd) { setPlaying(false); next = t; }
                 else next = Math.min(next, photos.length ? photos[photos.length - 1].t : t);  // wait for the next page
-            } else if ((following.t - t) / speed > PLAY_SKIP_WAIT_MS) {
+            } else if (
+                // only real gaps (photos further apart than GAP_MS) are skipped; photos a few
+                // seconds apart play at the chosen speed however long that takes
+                following.t - (current ? current.t : -Infinity) > GAP_MS
+                && (following.t - t) / speed > PLAY_SKIP_WAIT_MS
+                && (!current || (t - current.t) / speed > PLAY_GAP_LINGER_MS)
+            ) {
                 next = following.t;  // skip the gap
             }
             moveTo(next);
@@ -472,7 +485,8 @@
     function dragHandler(el) {
         let start = null, samples = [];
         el.addEventListener("pointerdown", e => {
-            if (e.button !== 0) return;
+            // buttons on top of the picture (skip) must get their click: capturing the pointer would take it
+            if (e.button !== 0 || e.target.closest("button, a, select, input")) return;
             el.setPointerCapture(e.pointerId);
             start = { x: e.clientX, t, moved: false };
             samples = [[performance.now(), e.clientX]];
@@ -553,6 +567,7 @@
         more = { back: true, fwd: true };
         loading = { back: null, fwd: null };
         track = [];
+        trackFailed = false;
         fineRange = null;
         followed = false;
         shown = null;
