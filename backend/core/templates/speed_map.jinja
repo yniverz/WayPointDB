@@ -229,7 +229,7 @@
         document.getElementById("speed-scale").style.background = `linear-gradient(90deg, ${scale})`;
 
         const params = new URLSearchParams(location.search);
-        const lat = parseFloat(params.get("lat")), lng = parseFloat(params.get("lng")), zoom = parseInt(params.get("zoom"), 10);
+        const lat = parseFloat(params.get("lat")), lng = parseFloat(params.get("lng")), zoom = parseFloat(params.get("zoom"));
         renderer = L.canvas({ padding: 0.5 });
         map = L.map("map", { preferCanvas: true }).setView(isNaN(lat) || isNaN(lng) ? DEFAULT_CENTER : [lat, lng], isNaN(zoom) ? DEFAULT_ZOOM : zoom);
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "&copy; OpenStreetMap contributors", maxZoom: 19 }).addTo(map);
@@ -239,7 +239,7 @@
         markerLayer = L.layerGroup().addTo(map);
         map.on("moveend", () => {
             const center = map.getCenter();
-            setUrlParams({ lat: center.lat.toFixed(6), lng: center.lng.toFixed(6), zoom: map.getZoom() });
+            setUrlParams({ lat: center.lat.toFixed(6), lng: center.lng.toFixed(6), zoom: +map.getZoom().toFixed(2) });
         });
         new ResizeObserver(() => map.invalidateSize()).observe(document.getElementById("map"));
 

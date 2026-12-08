@@ -563,7 +563,7 @@
 
     function initMap() {
         const params = new URLSearchParams(location.search);
-        let lat = parseFloat(params.get("lat")), lng = parseFloat(params.get("lng")), zoom = parseInt(params.get("zoom"), 10);
+        let lat = parseFloat(params.get("lat")), lng = parseFloat(params.get("lng")), zoom = parseFloat(params.get("zoom"));
         if (isNaN(lat) || isNaN(lng) || isNaN(zoom)) {
             lat = INITIAL_POINT.lat;
             lng = INITIAL_POINT.lng;
@@ -599,7 +599,7 @@
         map.on("movestart", () => clearTimeout(fetchTimer));
         map.on("moveend", () => {
             const center = map.getCenter();
-            setUrlParams({ lat: center.lat.toFixed(6), lng: center.lng.toFixed(6), zoom: map.getZoom() });
+            setUrlParams({ lat: center.lat.toFixed(6), lng: center.lng.toFixed(6), zoom: +map.getZoom().toFixed(2) });
             if (ignoreNextMove) {
                 ignoreNextMove = false;
                 return;

@@ -226,6 +226,239 @@
         rememberBackdrop(backdrop.dataset.src);
     }
 
+    // ---------- Smooth map zoom ----------
+
+    // Leaflet zooms in whole steps, and only after the wheel has stopped for a
+    // moment. This replaces its wheel zoom with a continuous one: trackpad
+    // scrolling and pinching follow the fingers frame by frame (macOS supplies
+    // the momentum), a mouse wheel glides to where it points. Zoom levels are no
+    // longer rounded, so the map stays at whatever zoom the gesture ended on.
+    function installSmoothZoom(L) {
+        const PINCH_RATE = 1 / (100 * Math.LN2); // a pinch arrives as ctrl+wheel with deltaY = -100·ln(scale)
+        const SCROLL_RATE = 1 / 150;             // zoom levels per pixel of two-finger scrolling
+        const WHEEL_RATE = 1 / 100;              // zoom levels per pixel of a mouse wheel (a notch is ~100 px)
+        const WHEEL_STEP = [1 / 3, 1];           // smallest and largest zoom change of one wheel notch
+        const WHEEL_GLIDE_MS = 55;               // how quickly a mouse wheel zoom catches up with its target (~250 ms to settle)
+        const END_DELAY_MS = 160;                // a gesture ends this long after its last event
+        const NEW_STREAM_MS = 300;               // a pause this long starts a new stream of wheel events
+
+        // Mouse wheels jump by whole notches; trackpads send many small pixel deltas.
+        function looksLikeMouseWheel(e) {
+            if (e.deltaMode !== 0) return true;                       // lines or pages: a wheel
+            if (e.deltaX !== 0) return false;                         // sideways movement: a trackpad
+            if (typeof e.wheelDeltaY === "number" && e.wheelDeltaY !== 0) {
+                if (Math.abs(e.wheelDeltaY + 3 * e.deltaY) < 1) return false; // trackpads on macOS report wheelDelta = -3·delta
+                if (e.wheelDeltaY % 120 === 0) return true;
+            }
+            if (e.deltaY % 4.000244140625 === 0) return true;         // a mouse wheel in Chrome on macOS
+            return Math.abs(e.deltaY) >= 50 && Number.isInteger(e.deltaY);
+        }
+
+        const SmoothZoom = L.Handler.extend({
+            addHooks() {
+                const container = this._map.getContainer();
+                this._listeners = {
+                    wheel: e => this._onWheel(e),
+                    gesturestart: e => this._onGestureStart(e),
+                    gesturechange: e => this._onGestureChange(e),
+                    gestureend: e => this._onGestureEnd(e),
+                };
+                for (const [type, fn] of Object.entries(this._listeners)) {
+                    container.addEventListener(type, fn, { passive: false });
+                }
+                this._map.on("dragstart", this._finish, this);
+                this._active = false;
+            },
+
+            removeHooks() {
+                const container = this._map.getContainer();
+                for (const [type, fn] of Object.entries(this._listeners)) container.removeEventListener(type, fn);
+                this._map.off("dragstart", this._finish, this);
+                this._finish();
+            },
+
+            // ----- input -----
+
+            _onWheel(e) {
+                e.preventDefault();
+                if (this._pinching) return;  // Safari reports the same pinch as gesture events
+                const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this._map.getSize().y : 1);
+                if (!px) return;
+
+                const now = performance.now();
+                if (e.ctrlKey) {
+                    this._kind = "pinch";
+                } else if (this._kind === "pinch" || !this._lastWheel || now - this._lastWheel > NEW_STREAM_MS) {
+                    this._kind = looksLikeMouseWheel(e) ? "wheel" : "scroll";
+                }
+                this._lastWheel = now;
+
+                let dz;
+                if (this._kind === "pinch") {
+                    dz = -px * PINCH_RATE;
+                } else if (this._kind === "scroll") {
+                    dz = -px * SCROLL_RATE;
+                } else {
+                    dz = -Math.sign(px) * Math.min(WHEEL_STEP[1], Math.max(WHEEL_STEP[0], Math.abs(px) * WHEEL_RATE));
+                }
+
+                this._begin(e);
+                this._glide = this._kind === "wheel";
+                this._setTarget(this._target + dz);
+            },
+
+            // Safari on macOS: pinching is reported as gesture events with an absolute scale.
+            _onGestureStart(e) {
+                e.preventDefault();
+                this._begin(e);
+                this._pinching = true;
+                this._glide = false;
+                this._pinchBase = this._target;
+            },
+
+            _onGestureChange(e) {
+                e.preventDefault();
+                if (!this._pinching) return;
+                this._setAnchor(e);
+                this._setTarget(this._pinchBase + Math.log2(e.scale));
+            },
+
+            _onGestureEnd(e) {
+                e.preventDefault();
+                this._pinching = false;
+                this._scheduleEnd();
+            },
+
+            // ----- zooming -----
+
+            _begin(e) {
+                const map = this._map;
+                if (!this._active) {
+                    map._stop();
+                    // let a running button or double-click zoom animation finish at once
+                    if (map._animatingZoom && map._onZoomTransitionEnd) map._onZoomTransitionEnd();
+                    this._active = true;
+                    this._moved = false;
+                    this._zoom = this._target = this._applied = map.getZoom();
+                }
+                this._setAnchor(e);
+            },
+
+            // The point under the cursor stays where it is while zooming.
+            _setAnchor(e) {
+                const map = this._map;
+                this._anchorPx = map.mouseEventToContainerPoint(e);
+                this._anchorLatLng = map.containerPointToLatLng(this._anchorPx);
+            },
+
+            _setTarget(zoom) {
+                const map = this._map;
+                this._target = Math.min(map.getMaxZoom(), Math.max(map.getMinZoom(), zoom));
+                if (!this._frame) this._frame = L.Util.requestAnimFrame(this._step, this);
+                this._scheduleEnd();
+            },
+
+            _step() {
+                this._frame = null;
+                const map = this._map;
+                if (!this._active) return;
+                if (map.getZoom() !== this._applied) {  // something else moved the map meanwhile
+                    this._active = false;
+                    return;
+                }
+
+                const now = performance.now();
+                let zoom = this._target;
+                if (this._glide) {
+                    const dt = Math.min(64, Math.max(4, now - (this._lastFrame || now - 16)));
+                    zoom = this._zoom + (this._target - this._zoom) * (1 - Math.exp(-dt / WHEEL_GLIDE_MS));
+                    if (Math.abs(this._target - zoom) < 0.01) zoom = this._target;
+                }
+                this._lastFrame = now;
+
+                if (zoom !== this._zoom) {
+                    this._zoom = zoom;
+                    const offset = this._anchorPx.subtract(map.getSize().divideBy(2));
+                    const center = map.unproject(map.project(this._anchorLatLng, zoom).subtract(offset), zoom);
+                    if (!this._moved) {
+                        map._moveStart(true, false);
+                        this._moved = true;
+                    }
+                    // "pinch" lets tile layers scale what they have and load new tiles only when the level changes
+                    map._move(center, zoom, { pinch: true, round: false });
+                    this._applied = map.getZoom();
+                }
+
+                if (this._zoom !== this._target) this._frame = L.Util.requestAnimFrame(this._step, this);
+                else this._lastFrame = null;
+            },
+
+            _scheduleEnd() {
+                clearTimeout(this._endTimer);
+                this._endTimer = setTimeout(() => {
+                    if (this._frame || this._pinching) this._scheduleEnd();
+                    else this._finish();
+                }, END_DELAY_MS);
+            },
+
+            _finish() {
+                clearTimeout(this._endTimer);
+                if (this._frame) L.Util.cancelAnimFrame(this._frame);
+                this._frame = null;
+                this._lastFrame = null;
+                this._pinching = false;
+                if (!this._active) return;
+                this._active = false;
+                if (this._moved && this._map.getZoom() === this._applied) {
+                    // a last plain move so tile layers tidy up, then the usual end events
+                    this._map._move(this._map.getCenter(), this._map.getZoom());
+                    this._map._moveEnd(true);
+                }
+            },
+        });
+
+        L.Map.mergeOptions({ scrollWheelZoom: false, smoothZoom: true, zoomSnap: 0 });
+        L.Map.addInitHook("addHandler", "smoothZoom", SmoothZoom);
+
+        // The heat layer only redraws when a move ends; in between, scale it along with the map.
+        if (L.HeatLayer) {
+            const proto = L.HeatLayer.prototype;
+            const onAdd = proto.onAdd, onRemove = proto.onRemove, reset = proto._reset;
+            L.HeatLayer.include({
+                onAdd(map) {
+                    onAdd.call(this, map);
+                    // the plugin scales its canvas around the middle; the map's zoom math scales around the corner
+                    this._canvas.style.transformOrigin = "0 0";
+                    map.on("zoom", this._followZoom, this);
+                },
+                onRemove(map) {
+                    map.off("zoom", this._followZoom, this);
+                    onRemove.call(this, map);
+                },
+                _reset() {
+                    reset.call(this);
+                    this._drawnAt = { zoom: this._map.getZoom(), topLeft: this._map.containerPointToLatLng([0, 0]) };
+                },
+                // during a smooth zoom: the map has already moved
+                _followZoom() {
+                    if (!this._drawnAt || !this._canvas) return;
+                    const map = this._map;
+                    L.DomUtil.setTransform(this._canvas, map.latLngToLayerPoint(this._drawnAt.topLeft),
+                        map.getZoomScale(map.getZoom(), this._drawnAt.zoom));
+                },
+                // the animated zoom of the +/- buttons and double-click: the map moves when it ends
+                _animateZoom(e) {
+                    if (!this._drawnAt || !this._canvas) return;
+                    const map = this._map;
+                    L.DomUtil.setTransform(this._canvas, map._latLngToNewLayerPoint(this._drawnAt.topLeft, e.zoom, e.center),
+                        map.getZoomScale(e.zoom, this._drawnAt.zoom));
+                },
+            });
+        }
+    }
+
+    if (window.L && L.Map) installSmoothZoom(L);
+
     // ---------- Wiring ----------
 
     document.addEventListener("DOMContentLoaded", () => {
