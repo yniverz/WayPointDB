@@ -65,7 +65,7 @@ There are currently two ways to collect GPS data using a mobile device:
 **Note:** I recommend using the Overland app, as it is easy to setup and does not require an account.
 
 #### Photos
-Clients such as a car camera can send pictures to ```/api/v1/photos/upload?api_key=<KEY>&timestamp=<seconds since epoch>``` (optional ```&source=<label>```), with the JPEG, PNG or WebP image as the request body or as the multipart field ```image``` (up to 10 MB, set with ```PHOTO_MAX_BYTES```). Photos are stored by time only and matched to the track by that time: the map shows the photo taken within a minute of a point in its popup, and the ```Photos``` page lists them by day. The GPS endpoints are unchanged. Photos are kept in the ```photos``` Docker volume.
+Clients such as a car camera can send pictures to ```/api/v1/photos/upload?api_key=<KEY>&timestamp=<seconds since epoch>``` (optional ```&source=<label>```), with the JPEG, PNG or WebP image as the request body or as the multipart field ```image``` (up to 10 MB, set with ```PHOTO_MAX_BYTES```). Photos are stored by time only and matched to the track by that time: the map shows the photo taken within a minute of a point in its popup, and the ```Photos``` page lists them by day. Clicking a photo opens the scrubber: a clock-time timeline you drag, scroll or play through like a sped-up film, across all days, with a small map following the track. The GPS endpoints are unchanged. Photos are kept in the ```photos``` Docker volume.
 
 #### Alternative Endpoints
 - ```/api/v1/gps/overland``` can also be reached using ```/api/v1/overland/batches```

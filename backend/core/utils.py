@@ -239,3 +239,10 @@ def local_day_range(first: date, last: date, zone):
 def to_local(ts: datetime, zone) -> datetime:
     """A stored naive UTC timestamp in the viewer's zone."""
     return ts.replace(tzinfo=timezone.utc).astimezone(zone)
+
+
+def photo_file_paths(filename: str) -> list:
+    """The stored file of a photo and the thumbnails made from it (named <file>.w<width>.jpg)."""
+    import glob
+    path = os.path.join(Config.PHOTO_FOLDER, filename)
+    return [path] + glob.glob(glob.escape(path) + ".w*.jpg")

@@ -6,7 +6,8 @@ by that time, so any client can send pictures without knowing about points.
 
 API:  POST /api/v1/photos/upload?api_key=<key>&timestamp=<unix seconds>[&source=<text>]
       body: the image (JPEG, PNG or WebP), raw or as multipart field "image"
-Web:  /photos (gallery per day), /photos/<id> (the file), /photos/near?ts=<iso> (for the map)
+Web:  /photos (gallery per day), /photos/<id>[?w=<width>] (the file or a thumbnail),
+      /photos/near?ts=<iso> (for the map), /photos/timeline and /photos/track (for the scrubber)
 """
 import os
 import uuid
@@ -16,15 +17,19 @@ from io import BytesIO
 from flask import abort, g, jsonify, redirect, render_template, request, send_file, url_for
 from flask.views import MethodView
 from flask_restx import Namespace, Resource
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ..config import Config
-from ..models import Photo, db
-from ..utils import api_key_required, local_day_range, login_required, viewer_zone
+from ..models import GPSData, Photo, db
+from ..utils import api_key_required, local_day_range, login_required, photo_file_paths, viewer_zone
 from .web import web_bp
 
 FORMATS = {"JPEG": ("image/jpeg", "jpg"), "PNG": ("image/png", "png"), "WEBP": ("image/webp", "webp")}
 NEAR_WINDOW = timedelta(seconds=60)
+THUMB_WIDTHS = (480, 960)     # sizes the scrubber asks for
+TIMELINE_PAGE_MAX = 1000      # photos per timeline request
+TRACK_MAX_POINTS = 5000       # points per track request; longer ranges are thinned out
+TRACK_MAX_ACCURACY_M = 50     # points less accurate than this are left out of the scrubber's map
 
 api_photos_ns = Namespace("photos", description="Photos, matched to the track by time")
 
@@ -49,13 +54,40 @@ def delete_photos(query) -> int:
     """Delete photos and their files; returns how many were deleted."""
     n = 0
     for photo in query.all():
-        try:
-            os.remove(_path(photo))
-        except FileNotFoundError:
-            pass
+        for path in photo_file_paths(photo.filename):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
         db.session.delete(photo)
         n += 1
     return n
+
+
+def _ms(ts: datetime) -> int:
+    """A stored naive UTC time as milliseconds since the epoch."""
+    return int(ts.replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _from_ms(raw) -> datetime:
+    """Milliseconds since the epoch as naive UTC; raises ValueError for bad input."""
+    try:
+        return datetime.fromtimestamp(int(raw) / 1000, tz=timezone.utc).replace(tzinfo=None)
+    except (TypeError, ValueError, OverflowError, OSError) as e:
+        raise ValueError(raw) from e
+
+
+def _thumbnail(photo: Photo, width: int) -> str:
+    """Path of a JPEG of the photo at most `width` wide, made on first use and kept next to the photo."""
+    thumb = f"{_path(photo)}.w{width}.jpg"
+    if not os.path.exists(thumb):
+        with Image.open(_path(photo)) as img:
+            img = ImageOps.exif_transpose(img)
+            img.thumbnail((width, width * 4))
+            tmp = f"{thumb}.{uuid.uuid4().hex[:6]}.tmp"
+            img.convert("RGB").save(tmp, "JPEG", quality=78, optimize=True)
+        os.replace(tmp, thumb)
+    return thumb
 
 
 def _parse_timestamp(raw):
@@ -172,7 +204,14 @@ class PhotoFileView(MethodView):
         photo = _photo_query().filter(Photo.id == photo_id).first()
         if not photo or not os.path.exists(_path(photo)):
             abort(404)
-        resp = send_file(_path(photo), mimetype=photo.content_type, max_age=86400)
+        width = request.args.get("w", type=int)
+        if width in THUMB_WIDTHS:
+            # a thumbnail is only worth it for pictures larger than it
+            if photo.width and photo.width <= width:
+                return redirect(url_for("web.photo_file", photo_id=photo.id))
+            resp = send_file(_thumbnail(photo, width), mimetype="image/jpeg", max_age=86400)
+        else:
+            resp = send_file(_path(photo), mimetype=photo.content_type, max_age=86400)
         resp.headers["Cache-Control"] = "private, max-age=86400"
         return resp
 
@@ -202,6 +241,62 @@ class PhotoNearView(MethodView):
         }})
 
 
+class PhotoTimelineView(MethodView):
+    """Photo times for the scrubber, a page at a time: up to `limit` photos at or after
+    `after`, or at or before `before` (milliseconds since the epoch), oldest first.
+    The client asks again from the last time it has; it drops the photo it already has."""
+    decorators = [login_required]
+
+    def get(self):
+        limit = max(1, min(request.args.get("limit", 300, type=int), TIMELINE_PAGE_MAX))
+        q = _photo_query().with_entities(Photo.id, Photo.timestamp, Photo.source)
+        try:
+            if "after" in request.args:
+                q = q.filter(Photo.timestamp >= _from_ms(request.args["after"])).order_by(Photo.timestamp.asc(), Photo.id.asc())
+                backwards = False
+            elif "before" in request.args:
+                # +1 ms: times are cut to whole milliseconds, so this keeps the photo the client asked from
+                q = q.filter(Photo.timestamp < _from_ms(int(request.args["before"]) + 1)).order_by(Photo.timestamp.desc(), Photo.id.desc())
+                backwards = True
+            else:
+                return jsonify({"error": "after or before is required"}), 400
+        except ValueError:
+            return jsonify({"error": "bad time"}), 400
+        rows = q.limit(limit + 1).all()
+        more = len(rows) > limit
+        rows = rows[:limit]
+        if backwards:
+            rows.reverse()
+        return jsonify({"photos": [[r.id, _ms(r.timestamp), r.source] for r in rows], "more": more})
+
+
+class PhotoTrackView(MethodView):
+    """The track between two times (milliseconds since the epoch) for the scrubber's map:
+    [[ms, lat, lng], ...], thinned out evenly when there are more than TRACK_MAX_POINTS."""
+    decorators = [login_required]
+
+    def get(self):
+        try:
+            lo, hi = _from_ms(request.args.get("from")), _from_ms(request.args.get("to"))
+        except ValueError:
+            return jsonify({"error": "bad time"}), 400
+        column, owner_id = _owner()
+        where = (
+            getattr(GPSData, column) == owner_id,
+            GPSData.timestamp >= lo, GPSData.timestamp <= hi,
+            db.or_(GPSData.horizontal_accuracy.is_(None), GPSData.horizontal_accuracy < TRACK_MAX_ACCURACY_M),
+        )
+        total = db.session.query(db.func.count(GPSData.id)).filter(*where).scalar() or 0
+        step = max(1, -(-total // TRACK_MAX_POINTS))
+        row_num = db.func.row_number().over(order_by=GPSData.timestamp).label("n")
+        sub = db.session.query(GPSData.timestamp.label("t"), GPSData.latitude.label("lat"),
+                               GPSData.longitude.label("lng"), row_num).filter(*where).subquery()
+        rows = db.session.query(sub.c.t, sub.c.lat, sub.c.lng).filter((sub.c.n - 1) % step == 0).order_by(sub.c.t).all()
+        return jsonify({"points": [[_ms(r.t), round(r.lat, 6), round(r.lng, 6)] for r in rows], "thinned": step > 1})
+
+
 web_bp.add_url_rule("/photos", view_func=PhotosView.as_view("photos"), methods=["GET", "POST"])
 web_bp.add_url_rule("/photos/<int:photo_id>", view_func=PhotoFileView.as_view("photo_file"))
 web_bp.add_url_rule("/photos/near", view_func=PhotoNearView.as_view("photo_near"))
+web_bp.add_url_rule("/photos/timeline", view_func=PhotoTimelineView.as_view("photo_timeline"))
+web_bp.add_url_rule("/photos/track", view_func=PhotoTrackView.as_view("photo_track"))
