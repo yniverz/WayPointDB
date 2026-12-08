@@ -8,6 +8,7 @@ from .extensions import init_extensions, api_v1
 from .routes.web import web_bp
 from .routes.api import api_gps_ns, api_account_ns
 from .routes.photos import api_photos_ns  # also adds the /photos pages to web_bp
+from .routes import replay  # noqa: F401  adds the /replay pages to web_bp
 from .utils import check_db, create_default_user
 from .background import job_manager
 

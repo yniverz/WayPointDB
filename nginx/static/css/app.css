@@ -369,6 +369,7 @@ pre { padding: 12px 14px; margin: 0; overflow: auto; }
     .main { margin-left: 0; }
 
     .layout-full .main {
+        min-height: 0;  /* else .main's min-height: 100vh makes the page a top bar taller than the screen */
         height: calc(100vh - var(--topbar-height));
         height: calc(100dvh - var(--topbar-height));
     }

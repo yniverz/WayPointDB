@@ -1,0 +1,127 @@
+{% extends "base.jinja" %}
+{% from "_macros.jinja" import icon %}
+
+{% block page_title %}Replay{% endblock %}
+{% block body_class %}layout-full{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="/static/third_party/css/leaflet.css" />
+<script src="/static/third_party/js/leaflet.js"></script>
+<style>
+    .replay { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+    .replay-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; }
+    .replay-now { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; min-width: 0; }
+    .replay-now .clock { font-size: 1.45rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .replay-speed { display: inline-flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
+    .replay-speed strong { font-size: 1.45rem; font-weight: 600; min-width: 2.2ch; text-align: right; }
+    .replay-speed .dot { width: 10px; height: 10px; border-radius: 50%; align-self: center; background: var(--border-strong); }
+    .replay-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .replay-controls input[type="datetime-local"] { padding: 4px 6px; }
+    #rp-play .icon-pause, .replay.playing #rp-play .icon-play { display: none; }
+    .replay.playing #rp-play .icon-pause { display: inline; }
+
+    /* picture on the left, map on the right; without photos nearby the map takes the whole width */
+    .replay-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 32%); gap: 10px; }
+    .replay.no-photos .replay-main { grid-template-columns: minmax(0, 1fr); }
+    .replay.no-photos .replay-picture { display: none; }
+    .replay-picture {
+        position: relative; min-height: 0; display: flex; align-items: center; justify-content: center;
+        background: #000; border-radius: var(--radius); overflow: hidden; touch-action: none; cursor: grab; user-select: none;
+    }
+    .replay-picture:active { cursor: grabbing; }
+    .replay-picture img { max-width: 100%; max-height: 100%; object-fit: contain; pointer-events: none; transition: opacity .2s, filter .2s; }
+    .replay.photo-stale .replay-picture img { opacity: .35; filter: grayscale(.6); }
+    .replay-map { min-height: 0; }
+    .replay-chip {
+        position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 1000; display: none; align-items: center; gap: 10px;
+        max-width: calc(100% - 24px); padding: 6px 8px 6px 14px; border-radius: 999px; background: rgba(0, 0, 0, .72); color: #f2efec;
+        font-size: .88rem; white-space: nowrap;
+    }
+    .replay-chip span { overflow: hidden; text-overflow: ellipsis; }
+    .replay-chip.visible { display: flex; }
+    .replay-chip .button { background: #2b2927; border-color: #4a4643; color: #f2efec; }
+    .replay-map.no-position::after {
+        content: attr(data-note); position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 1000;
+        padding: 4px 12px; border-radius: 999px; background: rgba(0, 0, 0, .72); color: #f2efec; font-size: .8rem; white-space: nowrap;
+    }
+    .replay-tape { position: relative; height: 116px; flex: none; }
+    .replay-tape canvas {
+        display: block; width: 100%; height: 100%; border-radius: var(--radius); background: var(--surface);
+        border: 1px solid var(--border); touch-action: none; cursor: grab;
+    }
+    .replay-tape canvas:active { cursor: grabbing; }
+    .replay-playhead {
+        position: absolute; left: 50%; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: 1px;
+        background: var(--text); pointer-events: none; box-shadow: 0 0 0 1px var(--surface);
+    }
+    .replay-hint { text-align: center; margin-top: -4px; }
+    @media (max-width: 767.98px) {
+        .replay-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+        .replay.no-photos .replay-main { grid-template-rows: minmax(0, 1fr); }
+        .replay-hint, #rp-zoom-in, #rp-zoom-out, #rp-goto { display: none; }
+        .replay-tape { height: 96px; }
+    }
+</style>
+{% endblock %}
+
+{% block actions %}
+<div class="speed-legend" title="Track and speed graph colors">
+    <span>0</span><span class="scale" id="speed-scale"></span><span>100+ km/h</span>
+</div>
+{% endblock %}
+
+{% block content %}
+{% if config.start is none %}
+<section class="panel"><p class="muted" style="margin: 0">Nothing to replay yet: this trace has no points or photos.</p></section>
+{% else %}
+<div class="replay{% if not config.hasPhotos %} no-photos{% endif %}" id="replay"
+     data-config='{{ config | tojson }}'
+     data-photo-url="{{ url_for('web.photo_file', photo_id=0) }}"
+     data-timeline-url="{{ url_for('web.photo_timeline') }}"
+     data-track-url="{{ url_for('web.replay_track') }}"
+     data-neighbors-url="{{ url_for('web.replay_neighbors') }}">
+    <section class="panel replay-bar" aria-label="Playback">
+        <div class="replay-now">
+            <span class="clock" id="rp-time"></span>
+            <span class="replay-speed" title="Speed at this moment"><span class="dot" id="rp-speed-dot"></span><strong id="rp-speed">–</strong><span class="muted">km/h</span></span>
+            <span class="muted" id="rp-date"></span>
+            <span class="muted small" id="rp-note"></span>
+        </div>
+        <div class="replay-controls">
+            <button type="button" class="button icon" id="rp-prev" title="Back (←)" aria-label="Back">{{ icon("left") }}</button>
+            <button type="button" class="button icon" id="rp-play" title="Play (space)" aria-label="Play"><span class="icon-play">{{ icon("play") }}</span><span class="icon-pause">{{ icon("pause") }}</span></button>
+            <button type="button" class="button icon" id="rp-next" title="Forward (→)" aria-label="Forward">{{ icon("right") }}</button>
+            <select id="rp-speed-select" aria-label="Playback speed" title="Playback speed">
+                <option value="1">1×</option>
+                <option value="10">10×</option>
+                <option value="30">30×</option>
+                <option value="60" selected>60×</option>
+                <option value="120">120×</option>
+                <option value="300">300×</option>
+                <option value="900">900×</option>
+                <option value="3600">3600×</option>
+            </select>
+            <button type="button" class="button icon" id="rp-zoom-out" title="Show more of the tape (−)" aria-label="Show more of the tape">−</button>
+            <button type="button" class="button icon" id="rp-zoom-in" title="Show less of the tape (+)" aria-label="Show less of the tape">+</button>
+            <input type="datetime-local" id="rp-goto" step="1" aria-label="Go to a time" title="Go to a time">
+            <a class="button icon" id="rp-original" target="_blank" rel="noopener" title="Open the original picture" aria-label="Open the original picture">{{ icon("external") }}</a>
+        </div>
+    </section>
+
+    <div class="replay-main">
+        <div class="replay-picture" id="rp-picture">
+            <img id="rp-img" alt="Photo at the playhead">
+            <div class="replay-chip" id="rp-photo-chip"><span id="rp-photo-chip-text"></span><button type="button" class="button sm" id="rp-next-photo">{{ icon("skip") }}Next photo</button></div>
+        </div>
+        <div class="map-frame replay-map" id="rp-map-frame">
+            <div id="rp-map"></div>
+            <div class="replay-chip" id="rp-data-chip"><span id="rp-data-chip-text"></span><button type="button" class="button sm" id="rp-skip">{{ icon("skip") }}Skip ahead</button></div>
+        </div>
+    </div>
+
+    <div class="replay-tape"><canvas id="rp-tape"></canvas><div class="replay-playhead"></div></div>
+    <div class="replay-hint small muted">Drag or scroll the tape to move through time · pinch or +/− to zoom it · space plays · ←/→ step</div>
+</div>
+<script src="/static/js/replay.js?v={{ VERSION }}"></script>
+{% endif %}
+{% endblock %}

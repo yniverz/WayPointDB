@@ -7,7 +7,7 @@ by that time, so any client can send pictures without knowing about points.
 API:  POST /api/v1/photos/upload?api_key=<key>&timestamp=<unix seconds>[&source=<text>]
       body: the image (JPEG, PNG or WebP), raw or as multipart field "image"
 Web:  /photos (gallery per day), /photos/<id>[?w=<width>] (the file or a thumbnail),
-      /photos/near?ts=<iso> (for the map), /photos/timeline and /photos/track (for the scrubber)
+      /photos/near?ts=<iso> (for the map), /photos/timeline (photo times, for the Replay page)
 """
 import os
 import uuid
@@ -20,16 +20,14 @@ from flask_restx import Namespace, Resource
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ..config import Config
-from ..models import GPSData, Photo, db
+from ..models import Photo, db
 from ..utils import api_key_required, local_day_range, login_required, photo_file_paths, viewer_zone
 from .web import web_bp
 
 FORMATS = {"JPEG": ("image/jpeg", "jpg"), "PNG": ("image/png", "png"), "WEBP": ("image/webp", "webp")}
 NEAR_WINDOW = timedelta(seconds=60)
-THUMB_WIDTHS = (480, 960)     # sizes the scrubber asks for
+THUMB_WIDTHS = (480, 960)     # sizes the Photos and Replay pages ask for
 TIMELINE_PAGE_MAX = 1000      # photos per timeline request
-TRACK_MAX_POINTS = 5000       # points per track request; longer ranges are thinned out
-TRACK_MAX_ACCURACY_M = 50     # points less accurate than this are left out of the scrubber's map
 
 api_photos_ns = Namespace("photos", description="Photos, matched to the track by time")
 
@@ -242,7 +240,7 @@ class PhotoNearView(MethodView):
 
 
 class PhotoTimelineView(MethodView):
-    """Photo times for the scrubber, a page at a time: up to `limit` photos at or after
+    """Photo times for the Replay page, a page at a time: up to `limit` photos at or after
     `after`, or at or before `before` (milliseconds since the epoch), oldest first.
     The client asks again from the last time it has; it drops the photo it already has."""
     decorators = [login_required]
@@ -270,34 +268,7 @@ class PhotoTimelineView(MethodView):
         return jsonify({"photos": [[r.id, _ms(r.timestamp), r.source] for r in rows], "more": more})
 
 
-class PhotoTrackView(MethodView):
-    """The track between two times (milliseconds since the epoch) for the scrubber's map:
-    [[ms, lat, lng], ...], thinned out evenly when there are more than TRACK_MAX_POINTS."""
-    decorators = [login_required]
-
-    def get(self):
-        try:
-            lo, hi = _from_ms(request.args.get("from")), _from_ms(request.args.get("to"))
-        except ValueError:
-            return jsonify({"error": "bad time"}), 400
-        column, owner_id = _owner()
-        where = (
-            getattr(GPSData, column) == owner_id,
-            GPSData.timestamp >= lo, GPSData.timestamp <= hi,
-            db.or_(GPSData.horizontal_accuracy.is_(None), GPSData.horizontal_accuracy < TRACK_MAX_ACCURACY_M),
-        )
-        total = db.session.query(db.func.count(GPSData.id)).filter(*where).scalar() or 0
-        step = max(1, -(-total // TRACK_MAX_POINTS))
-        row_num = db.func.row_number().over(order_by=GPSData.timestamp).label("n")
-        # not "t": that name is taken by SQLAlchemy rows (Row.t is the row as a tuple)
-        sub = db.session.query(GPSData.timestamp.label("ts"), GPSData.latitude.label("lat"),
-                               GPSData.longitude.label("lng"), row_num).filter(*where).subquery()
-        rows = db.session.query(sub.c.ts, sub.c.lat, sub.c.lng).filter((sub.c.n - 1) % step == 0).order_by(sub.c.ts).all()
-        return jsonify({"points": [[_ms(r.ts), round(r.lat, 6), round(r.lng, 6)] for r in rows], "thinned": step > 1})
-
-
 web_bp.add_url_rule("/photos", view_func=PhotosView.as_view("photos"), methods=["GET", "POST"])
 web_bp.add_url_rule("/photos/<int:photo_id>", view_func=PhotoFileView.as_view("photo_file"))
 web_bp.add_url_rule("/photos/near", view_func=PhotoNearView.as_view("photo_near"))
 web_bp.add_url_rule("/photos/timeline", view_func=PhotoTimelineView.as_view("photo_timeline"))
-web_bp.add_url_rule("/photos/track", view_func=PhotoTrackView.as_view("photo_track"))

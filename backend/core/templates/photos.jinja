@@ -5,8 +5,6 @@
 {% block subtitle %}Pictures sent by clients such as a car camera, matched to the track by time.{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/third_party/css/leaflet.css" />
-<script src="/static/third_party/js/leaflet.js"></script>
 <style>
     .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     .photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
@@ -15,54 +13,6 @@
     .photo-card figcaption { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 4px; font-size: .85rem; }
     .photo-card form { margin: 0; }
     .day-list { display: flex; flex-wrap: wrap; gap: 6px; }
-    .photo-card a { cursor: zoom-in; }
-
-    /* scrubber: always dark, like a video player */
-    body.scrubbing { overflow: hidden; }
-    .scrubber {
-        position: fixed; inset: 0; z-index: 2000; display: grid;
-        grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; padding: 12px;
-        background: #0e0d0c; color: #ece9e6;
-    }
-    .scrubber[hidden] { display: none; }
-    .scrubber-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-    .scrubber-time { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
-    .scrubber-time strong { font-size: 1.5rem; font-variant-numeric: tabular-nums; font-weight: 600; }
-    .scrubber-time span { color: #a29d97; }
-    .scrubber-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .scrubber .button { background: #222120; border-color: #3d3a37; color: #ece9e6; }
-    .scrubber .button:hover { background: #2e2c2a; }
-    .scrubber select { background: #222120; color: #ece9e6; border: 1px solid #3d3a37; border-radius: 8px; padding: 5px 8px; }
-    .scrubber #sc-play .icon-pause, .scrubber.playing #sc-play .icon-play { display: none; }
-    .scrubber.playing #sc-play .icon-pause { display: inline; }
-    .scrubber-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 30%); gap: 10px; min-height: 0; }
-    .scrubber-picture {
-        position: relative; min-height: 0; display: flex; align-items: center; justify-content: center;
-        background: #000; border-radius: 10px; overflow: hidden; touch-action: none; cursor: grab; user-select: none;
-    }
-    .scrubber-picture:active { cursor: grabbing; }
-    .scrubber-picture img { max-width: 100%; max-height: 100%; object-fit: contain; pointer-events: none; transition: opacity .2s, filter .2s; }
-    .scrubber.in-gap .scrubber-picture img { opacity: .35; filter: grayscale(.6); }
-    .scrubber-gap {
-        position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: none; align-items: center; gap: 10px;
-        padding: 6px 8px 6px 14px; border-radius: 999px; background: rgba(0, 0, 0, .7); font-size: .9rem; white-space: nowrap;
-    }
-    .scrubber.in-gap .scrubber-gap { display: flex; }
-    .scrubber-map { min-height: 0; border-radius: 10px; overflow: hidden; background: #222; }
-    .scrubber-map.no-position::after {
-        content: attr(data-note); position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
-        z-index: 500; padding: 4px 10px; border-radius: 999px; background: rgba(0, 0, 0, .7); color: #ece9e6; font-size: .8rem;
-    }
-    .scrubber-timeline { position: relative; height: 72px; }
-    .scrubber-timeline canvas { display: block; width: 100%; height: 100%; border-radius: 8px; background: #1a1918; touch-action: none; cursor: grab; }
-    .scrubber-timeline canvas:active { cursor: grabbing; }
-    .scrubber-playhead { position: absolute; left: 50%; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: #fff; pointer-events: none; border-radius: 1px; box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
-    .scrubber-hint { color: #7d7873; font-size: .8rem; text-align: center; }
-    @media (max-width: 767.98px) {
-        .scrubber { padding: 8px; gap: 8px; }
-        .scrubber-main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 32%; }
-        .scrubber-hint, #sc-zoom-in, #sc-zoom-out { display: none; }
-    }
 </style>
 {% endblock %}
 
@@ -92,8 +42,7 @@
     <div class="photo-grid">
         {% for p in photos %}
         <figure class="photo-card">
-            <a href="{{ url_for('web.photo_file', photo_id=p.id) }}" target="_blank" rel="noopener"
-               data-scrub-id="{{ p.id }}" data-scrub-ts="{{ p.timestamp.isoformat() }}Z" title="Open in the scrubber">
+            <a href="{{ url_for('web.replay', photo_id=p.id) }}" title="Replay from this photo">
                 <img src="{{ url_for('web.photo_file', photo_id=p.id, w=480) }}" alt="Photo" loading="lazy">
             </a>
             <figcaption>
@@ -120,45 +69,6 @@
     </div>
     {% endif %}
 </section>
-
-<div class="scrubber" id="scrubber" hidden role="dialog" aria-modal="true" aria-label="Photo scrubber"
-     data-photo-url="{{ url_for('web.photo_file', photo_id=0) }}"
-     data-timeline-url="{{ url_for('web.photo_timeline') }}"
-     data-track-url="{{ url_for('web.photo_track') }}">
-    <header class="scrubber-bar">
-        <div class="scrubber-time"><strong id="sc-time"></strong><span id="sc-date"></span><span id="sc-note"></span></div>
-        <div class="scrubber-controls">
-            <button type="button" class="button icon" id="sc-prev" title="Previous photo (←)" aria-label="Previous photo">{{ icon("left") }}</button>
-            <button type="button" class="button icon" id="sc-play" title="Play (space)" aria-label="Play"><span class="icon-play">{{ icon("play") }}</span><span class="icon-pause">{{ icon("pause") }}</span></button>
-            <button type="button" class="button icon" id="sc-next" title="Next photo (→)" aria-label="Next photo">{{ icon("right") }}</button>
-            <select id="sc-speed" aria-label="Playback speed" title="Playback speed">
-                <option value="1">1×</option>
-                <option value="10">10×</option>
-                <option value="30">30×</option>
-                <option value="60" selected>60×</option>
-                <option value="120">120×</option>
-                <option value="300">300×</option>
-                <option value="900">900×</option>
-            </select>
-            <button type="button" class="button icon" id="sc-zoom-out" title="Show more of the timeline (−)" aria-label="Show more of the timeline">−</button>
-            <button type="button" class="button icon" id="sc-zoom-in" title="Show less of the timeline (+)" aria-label="Show less of the timeline">+</button>
-            <a class="button icon" id="sc-original" target="_blank" rel="noopener" title="Open the original picture" aria-label="Open the original picture">{{ icon("external") }}</a>
-            <button type="button" class="button icon" id="sc-close" title="Close (Esc)" aria-label="Close">{{ icon("close") }}</button>
-        </div>
-    </header>
-    <div class="scrubber-main">
-        <div class="scrubber-picture" id="sc-picture">
-            <img id="sc-img" alt="Photo at the playhead">
-            <div class="scrubber-gap"><span id="sc-gap-text"></span><button type="button" class="button sm" id="sc-skip">{{ icon("skip") }}Skip to next photo</button></div>
-        </div>
-        <div class="scrubber-map" id="sc-map"></div>
-    </div>
-    <div>
-        <div class="scrubber-timeline"><canvas id="sc-timeline"></canvas><div class="scrubber-playhead"></div></div>
-        <div class="scrubber-hint">Drag or scroll to move through time · pinch or +/− to zoom the timeline · space plays · ←/→ step photo by photo</div>
-    </div>
-</div>
-<script src="/static/js/scrubber.js?v={{ VERSION }}"></script>
 
 <script>
 (() => {
