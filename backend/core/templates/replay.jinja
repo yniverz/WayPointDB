@@ -53,6 +53,19 @@
     }
     #rp-lens-button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
     .replay-chip.top { top: 14px; bottom: auto; }
+    .replay-lens .lens-enhance { position: absolute; top: 6px; left: 6px; background: rgba(0, 0, 0, .6); border-color: #4a4643; color: #f2efec; }
+    .replay-enhance {
+        width: min(1100px, 94vw); max-height: 92vh; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius);
+        background: var(--surface); color: var(--text);
+    }
+    .replay-enhance::backdrop { background: rgba(0, 0, 0, .55); }
+    .replay-enhance .enhance-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .replay-enhance .enhance-head strong { font-size: 1.05rem; }
+    .replay-enhance .enhance-head .button { margin-left: auto; }
+    .replay-enhance figure { margin: 0 0 14px; }
+    .replay-enhance canvas { display: block; max-width: 100%; height: auto; background: #000; border-radius: 4px; }
+    .replay-enhance figcaption { margin-top: 4px; }
+    .replay-enhance .enhance-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .replay-chip {
         position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 1000; display: none; align-items: center; gap: 10px;
         max-width: calc(100% - 24px); padding: 6px 8px 6px 14px; border-radius: 999px; background: rgba(0, 0, 0, .72); color: #f2efec;
@@ -142,6 +155,7 @@
             <div class="replay-lens" id="rp-lens">
                 <canvas id="rp-lens-canvas" aria-label="The magnified area"></canvas>
                 <span class="lens-info" id="rp-lens-info"></span>
+                <button type="button" class="button sm lens-enhance" id="rp-lens-enhance" title="Combine the photos the box was followed through into one sharper picture (E)">Enhance</button>
                 <button type="button" class="button icon sm lens-close" id="rp-lens-close" title="Stop magnifying (Esc)" aria-label="Stop magnifying">{{ icon("close") }}</button>
             </div>
             <div class="map-frame replay-map" id="rp-map-frame">
@@ -151,10 +165,24 @@
         </div>
     </div>
 
+    <dialog class="replay-enhance" id="rp-enhance" aria-labelledby="rp-enhance-title">
+        <div class="enhance-head">
+            <strong id="rp-enhance-title">Enhanced</strong><span class="muted small" id="rp-enhance-info"></span>
+            <button type="button" class="button icon sm" id="rp-enhance-close" aria-label="Close">{{ icon("close") }}</button>
+        </div>
+        <figure><canvas id="rp-enhance-combined"></canvas><figcaption class="small muted" id="rp-enhance-caption"></figcaption></figure>
+        <figure><canvas id="rp-enhance-single"></canvas><figcaption class="small muted">The sharpest single photo, enlarged the same way</figcaption></figure>
+        <div class="enhance-actions">
+            <a class="button" id="rp-enhance-download" download>{{ icon("download") }}Download</a>
+            <span class="small muted">Combined photos show more only where they really differ by fractions of a pixel; letters that appear here were in the photos, nothing is guessed.</span>
+        </div>
+    </dialog>
+
     <div class="replay-tape"><canvas id="rp-tape"></canvas><div class="replay-playhead"></div></div>
-    <div class="replay-hint small muted">Drag the tape or scroll sideways to move through time · scroll up/down, pinch or +/− to zoom it · space plays · ←/→ step · M magnifies an area</div>
+    <div class="replay-hint small muted">Drag the tape or scroll sideways to move through time · scroll up/down, pinch or +/− to zoom it · space plays · ←/→ step · M magnifies an area, E enhances it</div>
 </div>
 <script src="/static/js/lens-tracker.js?v={{ VERSION }}"></script>
+<script src="/static/js/superres.js?v={{ VERSION }}"></script>
 <script src="/static/js/replay.js?v={{ VERSION }}"></script>
 {% endif %}
 {% endblock %}

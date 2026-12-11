@@ -48,6 +48,7 @@
     const dataChip = $("rp-data-chip"), dataChipText = $("rp-data-chip-text");
     const playButton = $("rp-play"), speedSelect = $("rp-speed-select"), originalLink = $("rp-original"), gotoInput = $("rp-goto");
     const pictureEl = $("rp-picture"), boxEl = $("rp-box"), lensEl = $("rp-lens"), lensCanvas = $("rp-lens-canvas"), lensInfo = $("rp-lens-info");
+    const enhanceButton = $("rp-lens-enhance"), enhanceDialog = $("rp-enhance");
     const lensButton = $("rp-lens-button"), lensChip = $("rp-lens-chip"), lensChipText = $("rp-lens-chip-text"), lensFix = $("rp-lens-fix"), lensStopButton = $("rp-lens-stop");
     const photoUrl = (id, w) => root.dataset.photoUrl.replace(/0$/, id) + (w ? `?w=${w}` : "");
 
@@ -507,7 +508,7 @@
             dirty = true;
             return;
         }
-        const entry = { box, crop: lensCrop(f.img, box), score: 1, manual: true };
+        const entry = { box, crop: lensCrop(f.img, box), score: 1, manual: true, t: frame.t };
         if (L && L.fixing && frames.same(L.fixing.frame, frame)) {
             const dir = L.fixing.dir;
             L.boxes.set(frames.key(frame), entry);
@@ -544,7 +545,7 @@
                 if (lens !== L || L.fixing) return;
                 const r = LensTracker.track(a.gray, L.boxes.get(frames.key(from)).box, b.gray);
                 if (r.ok) {
-                    L.boxes.set(frames.key(to), { box: r.box, crop: lensCrop(b.img, r.box), score: r.score, manual: false });
+                    L.boxes.set(frames.key(to), { box: r.box, crop: lensCrop(b.img, r.box), score: r.score, manual: false, t: to.t });
                     L[dir > 0 ? "hi" : "lo"] = to;
                 } else {
                     L.lost[dir] = { frame: to, reason: r.reason, box: r.box };
@@ -639,6 +640,9 @@
         lensChip.classList.toggle("visible", !!text);
         lensFix.hidden = !lensChipLost;
         lensStopButton.lastChild.textContent = lensDrawing ? "Cancel" : "Stop";
+        const count = lens ? lens.boxes.size : 0;
+        enhanceButton.disabled = count < 2;
+        enhanceButton.textContent = count >= 2 ? `Enhance · ${Math.min(count, ENHANCE_MAX_FRAMES)}` : "Enhance";
     }
 
     function lensCancel() {
@@ -697,6 +701,9 @@
 
         lensButton.addEventListener("click", lensToggle);
         $("rp-lens-close").addEventListener("click", lensStop);
+        enhanceButton.addEventListener("click", enhance);
+        $("rp-enhance-close").addEventListener("click", () => enhanceDialog.close());
+        enhanceDialog.addEventListener("click", e => { if (e.target === enhanceDialog) enhanceDialog.close(); });  // the backdrop
         lensStopButton.addEventListener("click", lensCancel);
         lensFix.addEventListener("click", () => {
             if (!lens || !lensChipLost) return;
@@ -706,6 +713,88 @@
         });
         new ResizeObserver(() => { lensShown = null; dirty = true; }).observe(lensEl);
         new ResizeObserver(() => { dirty = true; }).observe(pictureEl);
+    }
+
+    // ---------- enhance: the followed photos merged into one sharper picture ----------
+
+    const ENHANCE_MAX_FRAMES = 40;    // the photos nearest the playhead, at most
+
+    function enhanceFrames() {
+        if (!lens) return [];
+        return [...lens.boxes.values()]
+            .sort((a, b) => Math.abs(a.t - t) - Math.abs(b.t - t))
+            .slice(0, ENHANCE_MAX_FRAMES);
+    }
+
+    function showCanvas(canvas, img) {
+        canvas.width = img.w;
+        canvas.height = img.h;
+        canvas.getContext("2d").putImageData(new ImageData(img.data, img.w, img.h), 0, 0);
+    }
+
+    function enhance() {
+        const entries = enhanceFrames();
+        if (entries.length < 2 || enhanceDialog.open) return;
+        setPlaying(false);
+        const info = $("rp-enhance-info"), caption = $("rp-enhance-caption"), download = $("rp-enhance-download");
+        info.textContent = `Combining ${entries.length} photos…`;
+        caption.textContent = "";
+        download.hidden = true;
+        for (const id of ["rp-enhance-combined", "rp-enhance-single"]) { const c = $(id); c.width = c.height = 0; }
+        enhanceDialog.showModal();
+        // let the dialog appear before the work starts
+        setTimeout(() => {
+            let res = null;
+            try {
+                res = SuperRes.combine(entries.map(e => {
+                    const c = e.crop.canvas;
+                    const data = c.getContext("2d").getImageData(0, 0, c.width, c.height);
+                    return { img: { w: c.width, h: c.height, data: data.data }, box: e.crop.box, weight: e.manual ? 1 : Math.max(0.3, e.score) };
+                }));
+            } catch (err) {
+                console.error("Could not combine the photos:", err);
+            }
+            if (!res) { info.textContent = "Could not combine these photos."; return; }
+            showCanvas($("rp-enhance-combined"), res.combined);
+            showCanvas($("rp-enhance-single"), res.single);
+            const span = entries.reduce((a, e) => [Math.min(a[0], e.t), Math.max(a[1], e.t)], [Infinity, -Infinity]);
+            info.textContent = `${fmtTime.format(span[0])} – ${fmtTime.format(span[1])} · ${res.scale}× enlarged`;
+            caption.textContent = res.used > 1
+                ? `Combined from ${res.used} photos${res.skipped ? ` (${res.skipped} left out: they did not line up)` : ""}`
+                : "No other photo lined up with the sharpest one, so there was nothing to combine.";
+            $("rp-enhance-combined").toBlob(blob => {
+                if (!blob) return;
+                if (download.href) URL.revokeObjectURL(download.href);
+                download.href = URL.createObjectURL(blob);
+                download.download = `waypointdb-enhanced-${localInputValue(t).replace(/[:T]/g, "-")}.png`;
+                download.hidden = false;
+            }, "image/png");
+        }, 30);
+    }
+
+    // where the playhead can go with the magnifier on: [from, to] in ms, ends at the data's edges
+    function lensRange() {
+        if (!lens) return null;
+        const [lo, hi] = lensLimits();
+        return [Math.max(lo, cfg.first != null ? cfg.first : lo), Math.min(hi, cfg.last != null ? cfg.last : hi)];
+    }
+
+    // the range on the map's track
+    let lensHighlight = null, lensHighlightKey = "";
+    function updateLensHighlight() {
+        const range = lensRange();
+        const key = range ? `${range[0]}:${range[1]}:${track.length}` : "";
+        if (key === lensHighlightKey) return;
+        lensHighlightKey = key;
+        if (lensHighlight) { lensHighlight.remove(); lensHighlight = null; }
+        if (!range || !map) return;
+        const latlngs = [], a = positionAt(range[0]), b = positionAt(range[1]);
+        if (a) latlngs.push(a);
+        for (let i = Math.max(0, trackIndexAt(range[0]) + 1); i < track.length && track[i][0] < range[1]; i++) latlngs.push([track[i][1], track[i][2]]);
+        if (b) latlngs.push(b);
+        if (latlngs.length < 2) return;
+        lensHighlight = L.polyline(latlngs, { color: "#ffd400", weight: 12, opacity: 0.55, lineCap: "round", interactive: false, renderer }).addTo(map);
+        lensHighlight.bringToBack();
     }
 
     // ---------- map ----------
@@ -907,6 +996,25 @@
             ctx.fillRect(px, h - photoBand - 2, 1, photoBand);
         }
 
+        // with the magnifier on: where the box was followed, so where the playhead can go
+        const range = lensRange();
+        if (range) {
+            const xa = Math.max(0, x(range[0])), xb = Math.min(w, x(range[1]));
+            if (xb > xa) {
+                ctx.fillStyle = "rgba(255, 212, 0, .16)";
+                ctx.fillRect(xa, graphTop - 4, Math.max(1, xb - xa), h - graphTop + 4);
+                ctx.fillStyle = "#ffd400";
+                ctx.fillRect(xa, h - 4, Math.max(2, xb - xa), 4);
+            }
+            ctx.fillStyle = "#ff5a36";
+            for (const dir of [1, -1]) {
+                const lost = lens.lost[dir];
+                if (!lost) continue;
+                const px = x(lost.frame.t);
+                if (px >= -2 && px <= w + 2) ctx.fillRect(Math.round(px) - 1, graphTop - 4, 3, h - graphTop + 4);
+            }
+        }
+
         // clock ticks and labels along the top
         const step = TICK_STEPS.find(s => s * pxPerMs >= 90) || TICK_STEPS[TICK_STEPS.length - 1];
         const zoneOffset = new Date(t).getTimezoneOffset() * 60e3;  // ticks line up with local time
@@ -1054,6 +1162,7 @@
 
         lensWork();
         renderLens();
+        updateLensHighlight();
 
         updateMap(now - lastMoveAt < 150);
         if (document.activeElement !== gotoInput && now - lastMoveAt > 200) gotoInput.value = localInputValue(t);
@@ -1170,6 +1279,7 @@
 
     function onKey(e) {
         if (e.target.closest && e.target.closest("select, input, textarea")) return;
+        if (enhanceDialog.open) return;
         switch (e.key) {
             case " ": setPlaying(!playing); break;
             case "ArrowRight": step(1); break;
@@ -1177,6 +1287,7 @@
             case "+": case "=": zoomTape(1 / 1.5); break;
             case "-": zoomTape(1.5); break;
             case "m": case "M": lensToggle(); break;
+            case "e": case "E": enhance(); break;
             case "Escape": if (!lensDrawing && !lens) return; lensCancel(); break;
             default: return;
         }
