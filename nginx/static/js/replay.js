@@ -736,9 +736,9 @@
         const entries = enhanceFrames();
         if (entries.length < 2 || enhanceDialog.open) return;
         setPlaying(false);
-        const info = $("rp-enhance-info"), caption = $("rp-enhance-caption"), download = $("rp-enhance-download");
+        const info = $("rp-enhance-info"), caption = $("rp-enhance-caption"), singleCaption = $("rp-enhance-single-caption"), download = $("rp-enhance-download");
         info.textContent = `Combining ${entries.length} photos…`;
-        caption.textContent = "";
+        caption.textContent = singleCaption.textContent = "";
         download.hidden = true;
         for (const id of ["rp-enhance-combined", "rp-enhance-single"]) { const c = $(id); c.width = c.height = 0; }
         enhanceDialog.showModal();
@@ -755,14 +755,23 @@
                 console.error("Could not combine the photos:", err);
             }
             if (!res) { info.textContent = "Could not combine these photos."; return; }
-            showCanvas($("rp-enhance-combined"), res.combined);
-            showCanvas($("rp-enhance-single"), res.single);
+            const combinedCanvas = $("rp-enhance-combined"), singleCanvas = $("rp-enhance-single");
+            combinedCanvas.closest("figure").hidden = !res.combined;
+            if (res.combined) showCanvas(combinedCanvas, res.combined);
+            showCanvas(singleCanvas, res.single);
             const span = entries.reduce((a, e) => [Math.min(a[0], e.t), Math.max(a[1], e.t)], [Infinity, -Infinity]);
             info.textContent = `${fmtTime.format(span[0])} – ${fmtTime.format(span[1])} · ${res.scale}× enlarged`;
-            caption.textContent = res.used > 1
-                ? `Combined from ${res.used} photos${res.skipped ? ` (${res.skipped} left out: they did not line up)` : ""}`
-                : "No other photo lined up with the sharpest one, so there was nothing to combine.";
-            $("rp-enhance-combined").toBlob(blob => {
+            const left = res.skipped ? ` (${res.skipped} left out: they did not line up)` : "";
+            if (res.combined) {
+                caption.textContent = `Combined from ${res.used} photos${left}` + (res.gain != null ? ` · predicts a left-out photo ${Math.round(res.gain * 100)} % better than the sharpest photo alone` : "");
+                singleCaption.textContent = "The sharpest single photo, enlarged the same way";
+            } else if (res.used < 3) {
+                singleCaption.textContent = `Only ${res.used} photo${res.used === 1 ? "" : "s"} lined up${left}, too few to combine. This is the sharpest one, enlarged.`;
+            } else {
+                singleCaption.textContent = `Combining ${res.used} photos${left} did not bring out more than the sharpest photo shows, so here is that photo, enlarged. Photos where the car moves less between shots, or more of them, combine better.`;
+            }
+            const shownCanvas = res.combined ? combinedCanvas : singleCanvas;
+            shownCanvas.toBlob(blob => {
                 if (!blob) return;
                 if (download.href) URL.revokeObjectURL(download.href);
                 download.href = URL.createObjectURL(blob);

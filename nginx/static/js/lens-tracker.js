@@ -21,6 +21,9 @@
     const MIN_MARGIN = 0.04;               // a distant second match this close to the best is ambiguous
     const MIN_DETAIL = 4;                  // the area's contrast (standard deviation, 0-255) needed to track it
     const MIN_BOX_PX = 6;
+    const CONTEXT_BELOW = 60;              // boxes smaller than this are followed with the area around them, if need be...
+    const CONTEXT_FACTOR = 3;              // ...this many times their size...
+    const CONTEXT_MIN_PX = 48;             // ...and at least this wide
 
     /** A grayscale copy of a picture: {w, h, data: Float32Array of 0-255 luma}. */
     function toGray(source, maxWidth = MAX_FRAME_WIDTH) {
@@ -160,7 +163,27 @@
      * `search` is how far it may have moved, in multiples of the box's size, at least
      * `minSearch` of the frame's size.
      */
-    function track(prev, box, next, { search = 2.5, minSearch = 0.08 } = {}) {
+    function track(prev, box, next, opts = {}) {
+        const plain = trackBox(prev, box, next, opts);
+        if (plain.ok) return plain;
+        // A small box (a distant number plate) looks like many other small things. When it is
+        // not found on its own, follow the area around it, which has more to recognize, and
+        // accept where that puts the box only if the box itself matches well right there.
+        const p = toPx(prev, box);
+        if (Math.max(p.w, p.h) >= CONTEXT_BELOW) return plain;
+        const cw = Math.max(p.w * CONTEXT_FACTOR, CONTEXT_MIN_PX), ch = Math.max(p.h * CONTEXT_FACTOR, cw * 0.5);
+        const ctx = { x: (p.x + p.w / 2 - cw / 2) / prev.w, y: (p.y + p.h / 2 - ch / 2) / prev.h, w: cw / prev.w, h: ch / prev.h };
+        if (ctx.x < 0 || ctx.y < 0 || ctx.x + ctx.w > 1 || ctx.y + ctx.h > 1) return plain;
+        const r = trackBox(prev, ctx, next, opts);
+        if (!r.ok) return plain;
+        const sx = r.box.w / ctx.w, sy = r.box.h / ctx.h;
+        const inner = { x: r.box.x + (box.x - ctx.x) * sx, y: r.box.y + (box.y - ctx.y) * sy, w: box.w * sx, h: box.h * sy };
+        const check = trackBox(prev, box, next, { search: 0.3, minSearch: 0, around: inner });
+        return check.score >= MIN_SCORE ? { ...check, ok: true, reason: null, second: r.second } : { ...plain, box: inner };
+    }
+
+    // `around`: where in the next frame to search (a box like `box`), by default where it was
+    function trackBox(prev, box, next, { search = 4, minSearch = 0.22, around = null } = {}) {
         const p = toPx(prev, box);
         const fail = reason => ({ ok: false, box, score: 0, second: 0, reason });
         if (p.w < MIN_BOX_PX / 2 || p.h < MIN_BOX_PX / 2) return fail("outside");
@@ -170,7 +193,7 @@
         const ctw = Math.max(3, Math.round(p.w / fc)), cth = Math.max(3, Math.round(p.h / fc));
         const ctpl = prepare(sample(prev, p.x, p.y, p.w, p.h, ctw, cth));
         if (!ctpl) return fail("flat");
-        const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
+        const cx = around ? (around.x + around.w / 2) * prev.w : p.x + p.w / 2, cy = around ? (around.y + around.h / 2) * prev.h : p.y + p.h / 2;
         // the search reaches this far from the old center, in next-frame pixels
         const rx = Math.max(p.w * search, next.w * minSearch), ry = Math.max(p.h * search, next.h * minSearch);
         const sx = next.w / prev.w, sy = next.h / prev.h;  // the frames may differ in size
