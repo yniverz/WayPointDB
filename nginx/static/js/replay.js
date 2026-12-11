@@ -47,6 +47,8 @@
     const photoChip = $("rp-photo-chip"), photoChipText = $("rp-photo-chip-text");
     const dataChip = $("rp-data-chip"), dataChipText = $("rp-data-chip-text");
     const playButton = $("rp-play"), speedSelect = $("rp-speed-select"), originalLink = $("rp-original"), gotoInput = $("rp-goto");
+    const pictureEl = $("rp-picture"), boxEl = $("rp-box"), lensEl = $("rp-lens"), lensCanvas = $("rp-lens-canvas"), lensInfo = $("rp-lens-info");
+    const lensButton = $("rp-lens-button"), lensChip = $("rp-lens-chip"), lensChipText = $("rp-lens-chip-text"), lensFix = $("rp-lens-fix"), lensStopButton = $("rp-lens-stop");
     const photoUrl = (id, w) => root.dataset.photoUrl.replace(/0$/, id) + (w ? `?w=${w}` : "");
 
     // ---------- state ----------
@@ -384,6 +386,328 @@
         return neighbors && neighbors.nextPhoto != null && neighbors.nextPhoto > time ? neighbors.nextPhoto : null;
     }
 
+
+    // ---------- magnifier ----------
+    //
+    // A box drawn on the picture is shown large in the lens and followed from frame to frame by
+    // LensTracker. The playhead only goes where the box was found: at the first frame it could
+    // not follow (the area was lost, or another spot looks the same) the tape stops, so scrubbing
+    // can never go on with a wrong box. The box can be placed there by hand, and following goes on.
+    //
+    // Frames come from `frames`, which serves the photos. A video source answers the same
+    // questions (the frame at a time, the one beside a frame, how far apart two frames are, and a
+    // drawable picture of a frame: an <img>, or a <video> seeked to it) to get the same magnifier.
+
+    const LENS_AHEAD = 6;             // frames followed ahead of the playhead, each way
+    const LENS_PAD = 0.3;             // context around the box in the lens, as a share of its longer side
+    const LENS_CROP_MAX = 900;        // crops kept for the lens are at most this wide
+    const LENS_FRAME_CACHE = 4;       // decoded frames kept for tracking
+    const LENS_MIN_DRAW_PX = 8;
+    const LOST_REASONS = {
+        weak: "no good match", ambiguous: "another spot looks the same", outside: "it left the picture",
+        flat: "too little detail", load: "the picture did not load",
+    };
+
+    const frames = {
+        at(time) { const i = indexAt(time); return i >= 0 ? photos[i] : null; },
+        index(frame) {
+            let i = indexAt(frame.t);
+            while (i >= 0 && photos[i].id !== frame.id && photos[i].t === frame.t) i--;
+            return i >= 0 && photos[i].id === frame.id ? i : -1;
+        },
+        // the next frame each way: undefined while it is still loading, null at the end
+        beside(frame, dir) {
+            const i = frames.index(frame);
+            if (i < 0) return undefined;
+            const n = photos[i + dir];
+            if (n) return n;
+            return more[dir > 0 ? "fwd" : "back"] ? undefined : null;
+        },
+        // frames from a to b (negative when b is before a); 0 when unknown
+        distance(a, b) {
+            const i = frames.index(a), j = frames.index(b);
+            return i < 0 || j < 0 ? 0 : j - i;
+        },
+        same: (a, b) => !!a && !!b && a.id === b.id,
+        key: frame => frame.id,
+        load(frame) {
+            return new Promise((resolve, reject) => {
+                const img = new Image();
+                img.decoding = "async";
+                img.onload = () => resolve(img);
+                img.onerror = () => reject(new Error(`Could not load photo ${frame.id}`));
+                img.src = photoUrl(frame.id);
+            });
+        },
+    };
+
+    let lens = null;                  // {boxes: key -> {box, crop, score, manual}, lo, hi, lost: {1, -1}, busy, fixing, blockedAt}
+    let lensDrawing = false, lensDrawn = null, lensDrawStart = null, lensNote = "", lensGen = 0;
+    let lensShown = null, lensChipLost = null;
+    const lensFrames = new Map();     // key -> Promise of {img, gray}, oldest first
+
+    function lensFrame(frame) {
+        const key = frames.key(frame);
+        let entry = lensFrames.get(key);
+        if (entry) lensFrames.delete(key);
+        else {
+            entry = frames.load(frame).then(img => ({ img, gray: LensTracker.toGray(img) }));
+            entry.catch(() => { if (lensFrames.get(key) === entry) lensFrames.delete(key); });
+        }
+        lensFrames.set(key, entry);
+        while (lensFrames.size > LENS_FRAME_CACHE) lensFrames.delete(lensFrames.keys().next().value);
+        return entry;
+    }
+
+    // the box with some context around it, cut from the full picture and kept small
+    function lensCrop(img, box) {
+        const W = img.naturalWidth || img.videoWidth || img.width, H = img.naturalHeight || img.videoHeight || img.height;
+        const bx = box.x * W, by = box.y * H, bw = box.w * W, bh = box.h * H, pad = LENS_PAD * Math.max(bw, bh);
+        const x0 = Math.max(0, bx - pad), y0 = Math.max(0, by - pad);
+        const x1 = Math.min(W, bx + bw + pad), y1 = Math.min(H, by + bh + pad);
+        const cw = Math.max(1, x1 - x0), ch = Math.max(1, y1 - y0), f = Math.min(1, LENS_CROP_MAX / cw);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(cw * f));
+        canvas.height = Math.max(1, Math.round(ch * f));
+        const ctx = canvas.getContext("2d");
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, x0, y0, cw, ch, 0, 0, canvas.width, canvas.height);
+        return { canvas, box: { x: (bx - x0) / cw, y: (by - y0) / ch, w: bw / cw, h: bh / ch } };
+    }
+
+    function setLensDrawing(on) {
+        lensDrawing = on;
+        lensDrawn = lensDrawStart = null;
+        lensNote = "";
+        root.classList.toggle("lens-drawing", on);
+        if (on) setPlaying(false);
+        dirty = true;
+    }
+
+    function lensStop() {
+        lensGen++;
+        lens = null;
+        lensShown = null;
+        lensFrames.clear();
+        setLensDrawing(false);
+        root.classList.remove("lens-on");
+    }
+
+    // a box drawn on a frame: the start of a new magnifier, or the hand-placed box where it was lost
+    async function lensPlace(frame, box) {
+        const gen = ++lensGen, L = lens;
+        let f;
+        try { f = await lensFrame(frame); } catch (err) { f = null; }
+        if (gen !== lensGen) return;
+        if (!f) { lensNote = "The picture did not load"; lensDrawn = null; dirty = true; return; }
+        const problem = LensTracker.check(f.gray, box);
+        if (problem) {
+            lensNote = problem === "flat" ? "Too little detail to follow there: pick an area with more contrast" : "Draw a bigger box";
+            lensDrawn = null;
+            dirty = true;
+            return;
+        }
+        const entry = { box, crop: lensCrop(f.img, box), score: 1, manual: true };
+        if (L && L.fixing && frames.same(L.fixing.frame, frame)) {
+            const dir = L.fixing.dir;
+            L.boxes.set(frames.key(frame), entry);
+            L[dir > 0 ? "hi" : "lo"] = frame;
+            L.lost[dir] = null;
+            L.fixing = null;
+        } else {
+            lensFrames.forEach((v, k) => { if (k !== frames.key(frame)) lensFrames.delete(k); });
+            lens = { boxes: new Map([[frames.key(frame), entry]]), lo: frame, hi: frame, lost: {}, busy: false, fixing: null, blockedAt: 0 };
+            lensShown = null;
+        }
+        root.classList.add("lens-on");
+        setLensDrawing(false);
+    }
+
+    // follow the box one frame further, toward where the playhead is going first
+    function lensWork() {
+        if (!lens || lens.busy || lens.fixing) return;
+        const here = frames.at(t);
+        for (const dir of [direction, -direction]) {
+            if (lens.lost[dir]) continue;
+            const edge = dir > 0 ? lens.hi : lens.lo;
+            if (here && frames.distance(here, edge) * dir >= LENS_AHEAD) continue;
+            const next = frames.beside(edge, dir);
+            if (next) { lensStep(edge, next, dir); return; }
+        }
+    }
+
+    function lensStep(from, to, dir) {
+        const L = lens;
+        L.busy = true;
+        Promise.all([lensFrame(from), lensFrame(to)])
+            .then(([a, b]) => {
+                if (lens !== L || L.fixing) return;
+                const r = LensTracker.track(a.gray, L.boxes.get(frames.key(from)).box, b.gray);
+                if (r.ok) {
+                    L.boxes.set(frames.key(to), { box: r.box, crop: lensCrop(b.img, r.box), score: r.score, manual: false });
+                    L[dir > 0 ? "hi" : "lo"] = to;
+                } else {
+                    L.lost[dir] = { frame: to, reason: r.reason, box: r.box };
+                    if (playing && dir === direction) setPlaying(false);
+                }
+            })
+            .catch(err => {
+                console.error("Could not follow the box:", err);
+                if (lens === L) L.lost[dir] = { frame: to, reason: "load" };
+            })
+            .finally(() => { L.busy = false; dirty = true; });
+    }
+
+    // where the playhead may go: as long as a frame with the box is on screen
+    function lensLimits() {
+        let lo = lens.lo, hi = lens.hi;
+        if (lens.fixing) {
+            if (lens.fixing.dir > 0) hi = lens.fixing.frame; else lo = lens.fixing.frame;
+        }
+        const after = frames.beside(hi, 1), before = frames.beside(lo, -1);
+        return [before === null ? -Infinity : lo.t, after ? after.t - 1 : after === null ? Infinity : hi.t];
+    }
+
+    function placeBox(box, cls) {
+        const vr = view.getBoundingClientRect(), pr = pictureEl.getBoundingClientRect();
+        if (!box || !vr.width || !view.getAttribute("src")) { boxEl.className = "replay-box"; return; }
+        boxEl.className = `replay-box visible ${cls}`;
+        boxEl.style.left = `${vr.left - pr.left + box.x * vr.width}px`;
+        boxEl.style.top = `${vr.top - pr.top + box.y * vr.height}px`;
+        boxEl.style.width = `${box.w * vr.width}px`;
+        boxEl.style.height = `${box.h * vr.height}px`;
+    }
+
+    function drawLens(entry) {
+        const dpr = window.devicePixelRatio || 1, w = lensCanvas.clientWidth, h = lensCanvas.clientHeight;
+        if (!w || !h) return;
+        lensCanvas.width = Math.round(w * dpr);
+        lensCanvas.height = Math.round(h * dpr);
+        const ctx = lensCanvas.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+        if (!entry) return;
+        const c = entry.crop.canvas, f = Math.min(w / c.width, h / c.height);
+        const dw = c.width * f, dh = c.height * f, dx = (w - dw) / 2, dy = (h - dh) / 2;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(c, dx, dy, dw, dh);
+        const b = entry.crop.box;
+        ctx.strokeStyle = "rgba(255, 212, 0, .55)";
+        ctx.setLineDash([4, 4]);
+        ctx.strokeRect(dx + b.x * dw - 2, dy + b.y * dh - 2, b.w * dw + 4, b.h * dh + 4);
+    }
+
+    function renderLens() {
+        lensButton.disabled = !photoMode || !shown;
+        lensButton.classList.toggle("active", lensDrawing || !!lens);
+        lensButton.setAttribute("aria-pressed", String(lensDrawing || !!lens));
+        const here = photoMode ? shown : null;
+        const entry = lens && here ? lens.boxes.get(frames.key(here)) : null;
+        const lostHere = lens && here ? [lens.lost[direction], lens.lost[-direction]].find(l => l && frames.same(l.frame, here)) : null;
+
+        if (lensDrawn) placeBox(lensDrawn, "drawing");
+        else if (entry) placeBox(entry.box, "");
+        else if (lostHere && lostHere.box) placeBox(lostHere.box, "lost");
+        else placeBox(null);
+
+        if (lens && entry && entry !== lensShown) {
+            lensShown = entry;
+            drawLens(entry);
+        }
+        lensEl.style.opacity = lens && !entry ? 0.4 : "";
+        lensInfo.textContent = !lens ? "" : !entry ? "Not found here"
+            : `${fmtTime.format(here.t)} · ${entry.manual ? "placed by hand" : `match ${Math.round(entry.score * 100)} %`}`;
+
+        // what the magnifier needs: a box to be drawn, or help where it lost the area
+        let text = "";
+        lensChipLost = null;
+        if (lensDrawing) {
+            text = lensNote || (lens && lens.fixing ? "Draw the box where the area is in this picture" : "Drag a box around what to magnify");
+        } else if (lens && here) {
+            for (const dir of [direction, -direction]) {
+                const edge = dir > 0 ? lens.hi : lens.lo, lost = lens.lost[dir];
+                if (lost && frames.same(edge, here)) {
+                    lensChipLost = { ...lost, dir };
+                    text = `Lost it in the ${dir > 0 ? "next" : "previous"} photo: ${LOST_REASONS[lost.reason] || lost.reason}`;
+                    break;
+                }
+            }
+            if (!text && lens.busy && performance.now() - lens.blockedAt < 1500) text = "Following the area…";
+        }
+        lensChipText.textContent = text;
+        lensChip.classList.toggle("visible", !!text);
+        lensFix.hidden = !lensChipLost;
+        lensStopButton.lastChild.textContent = lensDrawing ? "Cancel" : "Stop";
+    }
+
+    function lensCancel() {
+        if (lensDrawing) {
+            const fixing = lens && lens.fixing;
+            if (lens) lens.fixing = null;
+            setLensDrawing(false);
+            if (fixing) jumpTo(t);  // back onto a frame with the box
+            if (!lens) root.classList.remove("lens-on");
+        } else if (lens) {
+            lensStop();
+        }
+    }
+
+    function lensToggle() {
+        if (lensDrawing || lens) lensCancel();
+        else if (photoMode && shown) setLensDrawing(true);
+    }
+
+    function lensInput() {
+        let rect = null;
+        const at = e => ({
+            x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
+            y: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+        });
+        pictureEl.addEventListener("pointerdown", e => {
+            if (!lensDrawing || e.button !== 0 || e.target.closest("button, a, select, input")) return;
+            rect = view.getBoundingClientRect();
+            if (!rect.width || !shown) return;
+            pictureEl.setPointerCapture(e.pointerId);
+            lensDrawStart = { ...at(e), frame: shown };
+            lensDrawn = { x: lensDrawStart.x, y: lensDrawStart.y, w: 0, h: 0 };
+            lensNote = "";
+            dirty = true;
+        });
+        pictureEl.addEventListener("pointermove", e => {
+            if (!lensDrawStart) return;
+            const p = at(e), s = lensDrawStart;
+            lensDrawn = { x: Math.min(s.x, p.x), y: Math.min(s.y, p.y), w: Math.abs(p.x - s.x), h: Math.abs(p.y - s.y) };
+            dirty = true;
+        });
+        const end = () => {
+            if (!lensDrawStart) return;
+            const box = lensDrawn, frame = lensDrawStart.frame;
+            lensDrawStart = null;
+            if (!box || box.w * rect.width < LENS_MIN_DRAW_PX || box.h * rect.height < LENS_MIN_DRAW_PX || !frames.same(frame, shown)) {
+                lensDrawn = null;
+                lensNote = "Drag to draw a box around what to magnify";
+                dirty = true;
+                return;
+            }
+            lensPlace(frame, box);
+        };
+        pictureEl.addEventListener("pointerup", end);
+        pictureEl.addEventListener("pointercancel", end);
+
+        lensButton.addEventListener("click", lensToggle);
+        $("rp-lens-close").addEventListener("click", lensStop);
+        lensStopButton.addEventListener("click", lensCancel);
+        lensFix.addEventListener("click", () => {
+            if (!lens || !lensChipLost) return;
+            lens.fixing = { frame: lensChipLost.frame, dir: lensChipLost.dir };
+            setLensDrawing(true);
+            jumpTo(lensChipLost.frame.t);
+        });
+        new ResizeObserver(() => { lensShown = null; dirty = true; }).observe(lensEl);
+        new ResizeObserver(() => { dirty = true; }).observe(pictureEl);
+    }
+
     // ---------- map ----------
 
     function initMap() {
@@ -611,7 +935,16 @@
     }
 
     function moveTo(time) {
-        const clamped = clamp(time);
+        let clamped = clamp(time);
+        if (lens) {
+            // not past a frame the magnifier has not followed the box into
+            const [lo, hi] = lensLimits(), gated = Math.min(hi, Math.max(lo, clamped));
+            if (gated !== clamped) {
+                lens.blockedAt = performance.now();
+                if (playing && lens.lost[gated < clamped ? 1 : -1]) setPlaying(false);
+                clamped = gated;
+            }
+        }
         if (clamped !== time) velocity = 0;
         if (clamped === t) return;
         direction = clamped > t ? 1 : -1;
@@ -719,6 +1052,9 @@
         dataChip.classList.toggle("visible", gap);
         $("rp-skip").hidden = next == null;
 
+        lensWork();
+        renderLens();
+
         updateMap(now - lastMoveAt < 150);
         if (document.activeElement !== gotoInput && now - lastMoveAt > 200) gotoInput.value = localInputValue(t);
     }
@@ -771,6 +1107,7 @@
         el.addEventListener("pointerdown", e => {
             // buttons on top (skip) must get their click: capturing the pointer would take it
             if (e.button !== 0 || e.target.closest("button, a, select, input")) return;
+            if (el === pictureEl && lensDrawing) return;  // drawing a box, not scrubbing
             el.setPointerCapture(e.pointerId);
             start = { x: e.clientX, t, moved: false };
             samples = [[performance.now(), e.clientX]];
@@ -801,12 +1138,18 @@
         el.addEventListener("pointercancel", end);
     }
 
+    // on the picture any scroll moves through time; on the tape only a sideways one does, and
+    // scrolling up and down zooms the tape
     function onWheel(e) {
         e.preventDefault();
         velocity = 0;
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientWidth : 1;
         if (e.ctrlKey) {
             zoomTape(Math.exp(e.deltaY * unit * 0.01));  // pinch: zoom the tape
+            return;
+        }
+        if (e.currentTarget === canvas && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            zoomTape(Math.exp(e.deltaY * unit * 0.003));
             return;
         }
         if (playing) setPlaying(false);
@@ -833,6 +1176,8 @@
             case "ArrowLeft": step(-1); break;
             case "+": case "=": zoomTape(1 / 1.5); break;
             case "-": zoomTape(1.5); break;
+            case "m": case "M": lensToggle(); break;
+            case "Escape": if (!lensDrawing && !lens) return; lensCancel(); break;
             default: return;
         }
         e.preventDefault();
@@ -845,7 +1190,8 @@
     if (legend) legend.style.background = `linear-gradient(90deg, ${SPEED_STOPS.map((s, i) => `rgb(${s.color.join(",")}) ${i / (SPEED_STOPS.length - 1) * 100}%`).join(", ")})`;
     initMap();
 
-    for (const el of [canvas, $("rp-picture")]) {
+    lensInput();
+    for (const el of [canvas, pictureEl]) {
         dragHandler(el);
         el.addEventListener("wheel", onWheel, { passive: false });
         ["gesturestart", "gesturechange", "gestureend"].forEach(type => el.addEventListener(type, onGesture, { passive: false }));

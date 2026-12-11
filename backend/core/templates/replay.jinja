@@ -31,7 +31,28 @@
     .replay-picture:active { cursor: grabbing; }
     .replay-picture img { max-width: 100%; max-height: 100%; object-fit: contain; pointer-events: none; transition: opacity .2s, filter .2s; }
     .replay.photo-stale .replay-picture img { opacity: .35; filter: grayscale(.6); }
+    .replay-side { min-height: 0; display: flex; flex-direction: column; gap: 10px; }
     .replay-map { min-height: 0; }
+
+    /* magnifier: a box drawn on the picture, shown large next to it and followed from frame to frame */
+    .replay.lens-drawing .replay-picture { cursor: crosshair; }
+    .replay-box {
+        position: absolute; z-index: 900; display: none; pointer-events: none; border: 2px solid #ffd400; border-radius: 2px;
+        box-shadow: 0 0 0 1px rgba(0, 0, 0, .6), 0 0 0 9999px rgba(0, 0, 0, .18);
+    }
+    .replay-box.visible { display: block; }
+    .replay-box.drawing { border-style: dashed; box-shadow: 0 0 0 1px rgba(0, 0, 0, .6); }
+    .replay-box.lost { border-color: #ff5a36; border-style: dashed; box-shadow: 0 0 0 1px rgba(0, 0, 0, .6); }
+    .replay-lens { position: relative; flex: 0 0 40%; min-height: 0; display: none; background: #000; border-radius: var(--radius); overflow: hidden; }
+    .replay.lens-on .replay-lens { display: block; }
+    .replay-lens canvas { display: block; width: 100%; height: 100%; }
+    .replay-lens .lens-close { position: absolute; top: 6px; right: 6px; background: rgba(0, 0, 0, .6); border-color: #4a4643; color: #f2efec; }
+    .replay-lens .lens-info {
+        position: absolute; left: 8px; bottom: 6px; padding: 2px 8px; border-radius: 999px; background: rgba(0, 0, 0, .6); color: #f2efec;
+        font-size: .75rem; font-variant-numeric: tabular-nums; pointer-events: none;
+    }
+    #rp-lens-button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .replay-chip.top { top: 14px; bottom: auto; }
     .replay-chip {
         position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 1000; display: none; align-items: center; gap: 10px;
         max-width: calc(100% - 24px); padding: 6px 8px 6px 14px; border-radius: 999px; background: rgba(0, 0, 0, .72); color: #f2efec;
@@ -58,6 +79,7 @@
     @media (max-width: 767.98px) {
         .replay-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
         .replay.no-photos .replay-main { grid-template-rows: minmax(0, 1fr); }
+        .replay-lens { flex-basis: 50%; }
         .replay-hint, #rp-zoom-in, #rp-zoom-out, #rp-goto { display: none; }
         .replay-tape { height: 96px; }
     }
@@ -104,6 +126,7 @@
             <button type="button" class="button icon" id="rp-zoom-out" title="Show more of the tape (−)" aria-label="Show more of the tape">−</button>
             <button type="button" class="button icon" id="rp-zoom-in" title="Show less of the tape (+)" aria-label="Show less of the tape">+</button>
             <input type="datetime-local" id="rp-goto" step="1" aria-label="Go to a time" title="Go to a time">
+            <button type="button" class="button icon" id="rp-lens-button" title="Magnify an area and follow it (M)" aria-label="Magnify an area" aria-pressed="false">{{ icon("lens") }}</button>
             <a class="button icon" id="rp-original" target="_blank" rel="noopener" title="Open the original picture" aria-label="Open the original picture">{{ icon("external") }}</a>
         </div>
     </section>
@@ -111,17 +134,27 @@
     <div class="replay-main">
         <div class="replay-picture" id="rp-picture">
             <img id="rp-img" alt="Photo at the playhead">
+            <div class="replay-box" id="rp-box"></div>
+            <div class="replay-chip top" id="rp-lens-chip"><span id="rp-lens-chip-text"></span><button type="button" class="button sm" id="rp-lens-fix">Place it by hand</button><button type="button" class="button sm" id="rp-lens-stop">{{ icon("close") }}Stop</button></div>
             <div class="replay-chip" id="rp-photo-chip"><span id="rp-photo-chip-text"></span><button type="button" class="button sm" id="rp-next-photo">{{ icon("skip") }}Next photo</button></div>
         </div>
-        <div class="map-frame replay-map" id="rp-map-frame">
-            <div id="rp-map"></div>
-            <div class="replay-chip" id="rp-data-chip"><span id="rp-data-chip-text"></span><button type="button" class="button sm" id="rp-skip">{{ icon("skip") }}Skip ahead</button></div>
+        <div class="replay-side">
+            <div class="replay-lens" id="rp-lens">
+                <canvas id="rp-lens-canvas" aria-label="The magnified area"></canvas>
+                <span class="lens-info" id="rp-lens-info"></span>
+                <button type="button" class="button icon sm lens-close" id="rp-lens-close" title="Stop magnifying (Esc)" aria-label="Stop magnifying">{{ icon("close") }}</button>
+            </div>
+            <div class="map-frame replay-map" id="rp-map-frame">
+                <div id="rp-map"></div>
+                <div class="replay-chip" id="rp-data-chip"><span id="rp-data-chip-text"></span><button type="button" class="button sm" id="rp-skip">{{ icon("skip") }}Skip ahead</button></div>
+            </div>
         </div>
     </div>
 
     <div class="replay-tape"><canvas id="rp-tape"></canvas><div class="replay-playhead"></div></div>
-    <div class="replay-hint small muted">Drag or scroll the tape to move through time · pinch or +/− to zoom it · space plays · ←/→ step</div>
+    <div class="replay-hint small muted">Drag the tape or scroll sideways to move through time · scroll up/down, pinch or +/− to zoom it · space plays · ←/→ step · M magnifies an area</div>
 </div>
+<script src="/static/js/lens-tracker.js?v={{ VERSION }}"></script>
 <script src="/static/js/replay.js?v={{ VERSION }}"></script>
 {% endif %}
 {% endblock %}

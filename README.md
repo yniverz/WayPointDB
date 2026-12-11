@@ -67,6 +67,8 @@ There are currently two ways to collect GPS data using a mobile device:
 #### Replay
 The ```Replay``` page plays back a trace like a film: drag, scroll or play a clock-time tape that runs endlessly through all of its data, with the speed drawn as a graph and long stretches without data shaded (and skipped while playing). The map follows the position at that moment and shows the current speed; when photos are within a week, the picture taken at that moment is shown next to it. It replaces the former speed map; links from the map's point popup open it at that point.
 
+The magnifier (```M``` or the lens button) shows a box drawn on the picture enlarged next to it and follows it from photo to photo as you scrub or play, at whatever size it appears. It stops the tape at the first photo where it cannot find the box with confidence, so a wrong box never carries on; you can place the box there by hand and keep going. On the tape, scrolling sideways moves through time and scrolling up or down zooms.
+
 #### Photos
 Clients such as a car camera can send pictures to ```/api/v1/photos/upload?api_key=<KEY>&timestamp=<seconds since epoch>``` (optional ```&source=<label>```), with the JPEG, PNG or WebP image as the request body or as the multipart field ```image``` (up to 10 MB, set with ```PHOTO_MAX_BYTES```). Photos are stored by time only and matched to the track by that time: the map shows the photo taken within a minute of a point in its popup, and the ```Photos``` page lists them by day. Clicking a photo opens it on the ```Replay``` page. The GPS endpoints are unchanged. Photos are kept in the ```photos``` Docker volume.
 
